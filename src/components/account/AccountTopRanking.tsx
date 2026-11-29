@@ -58,7 +58,7 @@ const AccountTopRanking: React.FC = () => {
   const formatNumber = (v: number) =>
     new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v);
   const roasOf = (r: RankRow) => (r.spend > 0 ? r.total_sales / r.spend : 0);
-  // Customer NP/EP/EC = sales amount for that type, shown with % of the staff's sales.
+  // Customer NP/EP/EC and Return = amount, shown with % of the staff's Total Sales.
   const salesPct = (v: number, total: number) => `RM ${formatNumber(v)} (${total > 0 ? ((v / total) * 100).toFixed(1) : '0.0'}%)`;
 
   // Ranked by Total Sales desc (RPC already orders); rank = global position.
@@ -135,6 +135,10 @@ const AccountTopRanking: React.FC = () => {
                     <span className="text-muted-foreground">Total Sales</span>
                     <span className={`font-bold whitespace-nowrap ${p.text}`}>RM {formatNumber(r.total_sales)}</span>
                   </div>
+                  <div className="flex justify-between text-sm mt-1">
+                    <span className="text-muted-foreground">Return</span>
+                    <span className="font-semibold whitespace-nowrap tabular-nums text-red-600 dark:text-red-400">{salesPct(r.return_sales, r.total_sales)}</span>
+                  </div>
                 </div>
               );
             })}
@@ -177,7 +181,7 @@ const AccountTopRanking: React.FC = () => {
                   <td className="p-3 font-mono">{r.idstaff}</td>
                   <td className="p-3 whitespace-nowrap">{r.name}</td>
                   <td className="p-3 text-right tabular-nums font-medium whitespace-nowrap">RM {formatNumber(r.total_sales)}</td>
-                  <td className="p-3 text-right tabular-nums text-red-600 dark:text-red-400 whitespace-nowrap">RM {formatNumber(r.return_sales)}</td>
+                  <td className="p-3 text-right tabular-nums text-red-600 dark:text-red-400 whitespace-nowrap">{salesPct(r.return_sales, r.total_sales)}</td>
                   <td className="p-3 text-right tabular-nums text-green-600 dark:text-green-400 whitespace-nowrap">RM {formatNumber(r.collection)}</td>
                   <td className="p-3 text-right tabular-nums text-indigo-600 dark:text-indigo-400 whitespace-nowrap">RM {formatNumber(r.spend)}</td>
                   <td className="p-3 text-right tabular-nums text-amber-600 dark:text-amber-400 whitespace-nowrap">{roasOf(r).toFixed(2)}x</td>
