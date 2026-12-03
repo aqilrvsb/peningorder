@@ -51,6 +51,10 @@ interface Order {
   cost_baseproduct: number;
   cost_postage: number;
   commission_amount: number;
+  date_order?: string;
+  id_sale?: string | null;
+  tracking_number?: string | null;
+  name_customer?: string | null;
 }
 
 interface Spend {
@@ -126,6 +130,14 @@ const isSalaryCollected = (o: { type_payment?: string | null; kurier?: string | 
 const isSalaryReturn = (o: { type_payment?: string | null; kurier?: string | null; delivery_status?: string | null }) =>
   o.delivery_status === 'Return' && (o.type_payment === 'COD' || (o.kurier || '').includes('COD'));
 
+// Status badge colours in the Return / Pending COD order list.
+const PARCEL_STATUS_CLASS: Record<string, string> = {
+  Pending: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  Shipped: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
+  Success: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
+  Return: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
+};
+
 // Roles that don't earn sales commission — not listed on the Salary page.
 const NON_SALES_ROLES = new Set(['logistic', 'hr']);
 
@@ -174,6 +186,10 @@ const AccountSalary: React.FC = () => {
     const d = String(o.date_payment || o.date_order || '').slice(0, 10);
     return !!d && (!collStart || d >= collStart) && (!collEnd || d <= collEnd);
   };
+  // Pending COD = not collected yet and not returned/failed (Pending / Shipped / Success).
+  const isPendingCod = (o: any) => !isCollected(o) && o.delivery_status !== 'Return' && o.delivery_status !== 'Failed';
+  // Return / Pending COD cell → the orders behind it (owner 2026-12-04). idStaff null = TOTAL row.
+  const [orderList, setOrderList] = useState<{ kind: 'return' | 'pcod'; idStaff: string | null; name: string } | null>(null);
   // Main product ('' = all). Orders match by their bundle's products, spends by product name.
   const [productFilter, setProductFilter] = useState('');
   const { products: mainProducts, allProducts, product: selectedProduct, matchOrder, matchSpend } = useProductFilter(productFilter);
@@ -279,7 +295,7 @@ const AccountSalary: React.FC = () => {
       const data = await fetchAllRows(() =>
         (supabase as any)
           .from('customer_purchases')
-          .select('marketer_id_staff, total_sale, delivery_status, type_payment, date_order, date_payment, kurier, cost_baseproduct, cost_postage, commission_amount, bundle_id')
+          .select('marketer_id_staff, total_sale, delivery_status, type_payment, date_order, date_payment, kurier, cost_baseproduct, cost_postage, commission_amount, bundle_id, id_sale, tracking_number, name_customer')
           .or(NOT_POSPADA_BOOKING) // Pospada booking ≠ sale until Processed
           .neq('delivery_status', REJECTED) // Rejected = never shipped, not a sale
           .gte('date_order', startDate)
@@ -434,7 +450,7 @@ const AccountSalary: React.FC = () => {
       // Collection (all products) + Pending COD = every COD not yet Collected and not returned
       // (Pending / Shipped / Success) — so Total Sales − Return − Collection = Pending COD.
       if (isCollected(o)) ov.coll += s;
-      else if (o.delivery_status !== 'Return' && o.delivery_status !== 'Failed') ov.pcod += s;
+      else if (isPendingCod(o)) ov.pcod += s;
       const ri = ruleOfOrder(o);
       if (ri >= 0) {
         const ra = ensureRule(id)[ri];
@@ -621,6 +637,16 @@ const AccountSalary: React.FC = () => {
     },
   ), [salaryRows, productRules]);
 
+  // Orders behind a clicked Return / Pending COD figure — same orders and rules as the table cell.
+  const orderListRows = useMemo(() => {
+    if (!orderList) return [];
+    const ids = orderList.idStaff ? new Set([orderList.idStaff]) : new Set(salaryRows.map((r) => r.idStaff));
+    return productOrders
+      .filter((o: any) => ids.has(o.marketer_id_staff || '') && (orderList.kind === 'return' ? isSalaryReturn(o) : isPendingCod(o)))
+      .sort((a: any, b: any) => String(a.date_order || '').localeCompare(String(b.date_order || '')));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderList, productOrders, salaryRows, collStart, collEnd]);
+
   // Effective commission rate = payout ÷ the revenue that generated it. The CEO
   // metric for "how expensive is this staff".
   const pctOf = (comm: number, basis: number) => (basis > 0 ? `${((comm / basis) * 100).toFixed(1)}%` : '—');
@@ -637,18 +663,26 @@ const AccountSalary: React.FC = () => {
     // Whole picture (every order, bundle-% ones included): Total Sales, Return (+ % of sales), Pending COD.
     const retPct = (ret: number, sales: number) => (sales > 0 ? `${((ret / sales) * 100).toFixed(1)}%` : '0%');
     const allSalesCol: Col = { key: 'all', label: 'Total Sales', align: 'right', headClass: 'text-foreground', cell: (r) => <span className="font-semibold">{fmtRM(r.allSales ?? r.totalSales)}</span>, total: fmtRM(totals.allSales) };
+    // Return / Pending COD amounts open the list of those orders (tracking, jualan, status).
+    const listBtn = (amount: number, kind: 'return' | 'pcod', idStaff: string | null, name: string, children: React.ReactNode) =>
+      amount > 0 ? (
+        <button type="button" onClick={() => setOrderList({ kind, idStaff, name })} title="Klik untuk lihat order"
+          className="text-right underline decoration-dotted underline-offset-4 hover:opacity-80 transition-opacity">
+          {children}
+        </button>
+      ) : children;
     const allReturnCol: Col = {
       key: 'allret', label: 'Return', align: 'right', headClass: 'text-red-600 dark:text-red-400',
       cell: (r) => {
         const ret = r.allReturn ?? r.returnSales;
-        return <span className="text-red-600 dark:text-red-400">{fmtRM(ret)}<span className="block text-[11px] text-muted-foreground">{retPct(ret, r.allSales ?? r.totalSales)} dari sales</span></span>;
+        return <span className="text-red-600 dark:text-red-400">{listBtn(ret, 'return', r.idStaff, r.name, fmtRM(ret))}<span className="block text-[11px] text-muted-foreground">{retPct(ret, r.allSales ?? r.totalSales)} dari sales</span></span>;
       },
-      total: <span className="text-red-600 dark:text-red-400">{fmtRM(totals.allReturn)}<span className="block text-[11px] font-normal text-muted-foreground">{retPct(totals.allReturn, totals.allSales)} dari sales</span></span>,
+      total: <span className="text-red-600 dark:text-red-400">{listBtn(totals.allReturn, 'return', null, 'Semua staff', fmtRM(totals.allReturn))}<span className="block text-[11px] font-normal text-muted-foreground">{retPct(totals.allReturn, totals.allSales)} dari sales</span></span>,
     };
     const pendingCodCol: Col = {
       key: 'pcod', label: 'Pending COD', align: 'right', headClass: 'text-amber-600 dark:text-amber-400',
-      cell: (r) => <span className="text-amber-600 dark:text-amber-400">{fmtRM(r.pendingCod ?? 0)}</span>,
-      total: <span className="text-amber-600 dark:text-amber-400">{fmtRM(totals.pendingCod)}</span>,
+      cell: (r) => <span className="text-amber-600 dark:text-amber-400">{listBtn(r.pendingCod ?? 0, 'pcod', r.idStaff, r.name, fmtRM(r.pendingCod ?? 0))}</span>,
+      total: <span className="text-amber-600 dark:text-amber-400">{listBtn(totals.pendingCod, 'pcod', null, 'Semua staff', fmtRM(totals.pendingCod))}</span>,
     };
     cols.push(allSalesCol, allReturnCol, pendingCodCol);
     // Collection of every order, so Total Sales − Return − Collection = Pending COD. Skipped when it
@@ -1375,6 +1409,64 @@ const AccountSalary: React.FC = () => {
             </div>
           ) : (
             <EmptyState icon={Package} title="Tiada order layak untuk tempoh ini." />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Return / Pending COD → the orders behind the figure */}
+      <Dialog open={!!orderList} onOpenChange={(o) => { if (!o) setOrderList(null); }}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
+              <IconTile icon={orderList?.kind === 'return' ? RotateCcw : Wallet} tone={orderList?.kind === 'return' ? 'red' : 'amber'} size="sm" />
+              {orderList?.kind === 'return' ? 'Return' : 'Pending COD'} — {orderList?.name}
+              {orderList?.idStaff && <span className="font-mono text-sm text-muted-foreground">({orderList.idStaff})</span>}
+            </DialogTitle>
+          </DialogHeader>
+          {orderListRows.length > 0 ? (
+            <div className="overflow-auto -mx-5 px-5 sm:-mx-6 sm:px-6">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/40 backdrop-blur sticky top-0">
+                  <tr>
+                    <th className="p-2.5 text-left">ID Order</th>
+                    <th className="p-2.5 text-left">Tarikh</th>
+                    {!orderList?.idStaff ? <th className="p-2.5 text-left">Staff</th> : null}
+                    <th className="p-2.5 text-left">Nama</th>
+                    <th className="p-2.5 text-left">Tracking</th>
+                    <th className="p-2.5 text-right">Jualan</th>
+                    <th className="p-2.5 text-left">Status Parcel</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orderListRows.map((o: any, i: number) => (
+                    <tr key={o.id_sale || i} className="border-t border-border hover:bg-muted/40 transition-colors">
+                      <td className="p-2.5 font-mono whitespace-nowrap">{o.id_sale || '—'}</td>
+                      <td className="p-2.5 whitespace-nowrap">{o.date_order ? formatDMY(o.date_order) : '—'}</td>
+                      {!orderList?.idStaff ? <td className="p-2.5 font-mono whitespace-nowrap">{o.marketer_id_staff}</td> : null}
+                      <td className="p-2.5 min-w-[8rem]">{o.name_customer || '—'}</td>
+                      <td className="p-2.5 font-mono whitespace-nowrap">{o.tracking_number || '—'}</td>
+                      <td className="p-2.5 text-right tabular-nums whitespace-nowrap font-medium">{fmtRM(Number(o.total_sale) || 0)}</td>
+                      <td className="p-2.5 whitespace-nowrap">
+                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${PARCEL_STATUS_CLASS[o.delivery_status] || 'bg-muted text-muted-foreground'}`}>
+                          {o.delivery_status || '—'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-border bg-muted/40 font-semibold">
+                    <td className="p-2.5" colSpan={orderList?.idStaff ? 4 : 5}>TOTAL ({orderListRows.length} order)</td>
+                    <td className={`p-2.5 text-right tabular-nums whitespace-nowrap ${orderList?.kind === 'return' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                      {fmtRM(orderListRows.reduce((s: number, o: any) => s + (Number(o.total_sale) || 0), 0))}
+                    </td>
+                    <td></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
+            <EmptyState icon={Package} title="Tiada order." />
           )}
         </DialogContent>
       </Dialog>
