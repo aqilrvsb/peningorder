@@ -789,6 +789,16 @@ const OrderForm: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // A marketer edits only Pending orders (owner 2026-12-04) — Shipped/Success/Return are HQ-only.
+    if (isEditMode && profile?.role === 'marketer' && editOrder?.deliveryStatus && editOrder.deliveryStatus !== 'Pending') {
+      toast({
+        title: 'Tidak boleh edit',
+        description: `Order ini sudah ${editOrder.deliveryStatus}. Hanya order Pending boleh diedit — hubungi HQ.`,
+        variant: 'destructive',
+      });
+      return;
+    }
+
     // Validation - phone and jenisCustomer optional for Tiktok/Shopee
     const requiredBase = !formData.namaPelanggan || !formData.poskod || !formData.daerah || !formData.negeri || !formData.alamat || !formData.produk || !formData.jenisClosing || !formData.caraBayaran;
     const requiresPhone = !isTiktokShopee && !formData.noPhone;

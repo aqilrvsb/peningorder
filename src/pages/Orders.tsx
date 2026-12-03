@@ -1533,9 +1533,9 @@ ${trackingUrl}`;
                         >
                           <Receipt className="w-4 h-4" />
                         </a>
-                        {/* Edit: Pending orders, plus no-ParcelDaily bundles (brand-shipped, e.g. MOMMYHANA) at any status.
-                            Delete stays Pending-only (below). */}
-                        {(order.deliveryStatus === 'Pending' || order.skipCourier) && (
+                        {/* Edit: a marketer only while Pending (every bundle — owner 2026-12-04). HQ can also edit
+                            no-ParcelDaily bundles (brand-shipped, e.g. MOMMYHANA) at any status. Delete stays Pending-only. */}
+                        {(order.deliveryStatus === 'Pending' || (order.skipCourier && !isMarketer)) && (
                           <>
                             <button
                               onClick={() => handleEditClick(order)}
