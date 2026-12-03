@@ -55,6 +55,7 @@ interface Order {
   id_sale?: string | null;
   tracking_number?: string | null;
   name_customer?: string | null;
+  seos?: string | null; // live courier parcel status (tracking webhook / poll)
 }
 
 interface Spend {
@@ -137,6 +138,8 @@ const PARCEL_STATUS_CLASS: Record<string, string> = {
   Success: 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300',
   Return: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
 };
+// Courier status that needs attention (same words as Logistic → Pending Tracking "Problematic").
+const PARCEL_PROBLEM_RE = /problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return/i;
 
 // Roles that don't earn sales commission — not listed on the Salary page.
 const NON_SALES_ROLES = new Set(['logistic', 'hr']);
@@ -295,7 +298,7 @@ const AccountSalary: React.FC = () => {
       const data = await fetchAllRows(() =>
         (supabase as any)
           .from('customer_purchases')
-          .select('marketer_id_staff, total_sale, delivery_status, type_payment, date_order, date_payment, kurier, cost_baseproduct, cost_postage, commission_amount, bundle_id, id_sale, tracking_number, name_customer')
+          .select('marketer_id_staff, total_sale, delivery_status, type_payment, date_order, date_payment, kurier, cost_baseproduct, cost_postage, commission_amount, bundle_id, id_sale, tracking_number, name_customer, seos')
           .or(NOT_POSPADA_BOOKING) // Pospada booking ≠ sale until Processed
           .neq('delivery_status', REJECTED) // Rejected = never shipped, not a sale
           .gte('date_order', startDate)
@@ -1415,7 +1418,7 @@ const AccountSalary: React.FC = () => {
 
       {/* Return / Pending COD → the orders behind the figure */}
       <Dialog open={!!orderList} onOpenChange={(o) => { if (!o) setOrderList(null); }}>
-        <DialogContent className="max-w-4xl max-h-[85vh] overflow-hidden flex flex-col">
+        <DialogContent className="max-w-6xl max-h-[85vh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
               <IconTile icon={orderList?.kind === 'return' ? RotateCcw : Wallet} tone={orderList?.kind === 'return' ? 'red' : 'amber'} size="sm" />
@@ -1434,6 +1437,7 @@ const AccountSalary: React.FC = () => {
                     <th className="p-2.5 text-left">Nama</th>
                     <th className="p-2.5 text-left">Tracking</th>
                     <th className="p-2.5 text-right">Jualan</th>
+                    <th className="p-2.5 text-left">Delivery Status</th>
                     <th className="p-2.5 text-left">Status Parcel</th>
                   </tr>
                 </thead>
@@ -1451,6 +1455,9 @@ const AccountSalary: React.FC = () => {
                           {o.delivery_status || '—'}
                         </span>
                       </td>
+                      <td className={`p-2.5 text-xs min-w-[14rem] max-w-[22rem] whitespace-normal ${o.seos && PARCEL_PROBLEM_RE.test(o.seos) ? 'text-amber-700 dark:text-amber-400' : o.seos === 'Successful Delivery' ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground'}`}>
+                        {o.seos || '—'}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1460,7 +1467,7 @@ const AccountSalary: React.FC = () => {
                     <td className={`p-2.5 text-right tabular-nums whitespace-nowrap ${orderList?.kind === 'return' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}>
                       {fmtRM(orderListRows.reduce((s: number, o: any) => s + (Number(o.total_sale) || 0), 0))}
                     </td>
-                    <td></td>
+                    <td colSpan={2}></td>
                   </tr>
                 </tfoot>
               </table>
