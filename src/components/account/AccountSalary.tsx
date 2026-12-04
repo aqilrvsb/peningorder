@@ -158,8 +158,9 @@ const NETT_TAX_HQ: Record<string, { pct: number; sku?: RegExp }[]> = {
   ],
 };
 
-// Fixed monthly allowance the brand HQ pays a staff member directly (not the owner). Shown as a small
-// "+ Elaun" line under that staff's Commission, NOT added to the commission figure or totals.
+// Fixed monthly allowance the brand HQ pays a staff member directly (not the owner). The Commission
+// column shows commission + allowance, with "Komisen RM x" and "+ Elaun RM y" underneath; the commission
+// itself (r.commission, cards, Komisyen %, lock, slip, Excel) stays without it.
 // Keyed by idstaff (the tenant prefix makes it unique). × the calendar months the From/To range covers.
 // akhirulnaim: Badrul gets RM1,000 a month from HQ (owner 2026-12-04).
 const STAFF_ALLOWANCE: Record<string, { amount: number; label: string }> = {
@@ -774,14 +775,15 @@ const AccountSalary: React.FC = () => {
     const pctCol: Col = { key: 'pct', label: 'Comm %', align: 'right', cell: (r) => `${r.commissionPercent}%` };
     // Collection basis: the same commission on Nett Sales, shown next to it (owner 2026-10-25).
     const commNettCol: Col = { key: 'commnett', label: 'Commission Nett Sales', align: 'right', headClass: 'text-purple-600 dark:text-purple-400 font-semibold', cell: (r) => <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(r.commissionNett ?? 0)}</span>, total: <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(totals.commissionNett)}</span> };
-    // Small "+ Elaun HQ RM1,000" under the commission of staff with an HQ allowance (owner 2026-12-04).
-    const allowLine = (amount: number, label: string) => (amount > 0
-      ? <span className="block text-[11px] font-normal text-muted-foreground">+ {label} {fmtRM(amount)}</span>
-      : null);
+    // Staff with an HQ allowance: the figure = commission + allowance, with both shown underneath
+    // (they're paid on different dates, so the commission alone must stay visible — owner 2026-12-04).
+    const withAllow = (comm: number, allow: number, label: string) => (allow > 0
+      ? <>{fmtRM(comm + allow)}<span className="block text-[11px] font-normal text-muted-foreground">Komisen {fmtRM(comm)}</span><span className="block text-[11px] font-normal text-muted-foreground">+ {label} {fmtRM(allow)}</span></>
+      : fmtRM(comm));
     const commissionCol: Col = {
       key: 'commission', label: showNettComm ? 'Commission Collection' : 'Commission', align: 'right', headClass: 'text-primary font-semibold',
-      cell: (r) => <span className="font-bold text-primary">{fmtRM(r.commission)}{allowLine(allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>,
-      total: <span className="font-bold text-primary">{fmtRM(totals.commission)}{allowLine(allowanceTotal, 'Elaun HQ')}</span>,
+      cell: (r) => <span className="font-bold text-primary">{withAllow(r.commission, allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>,
+      total: <span className="font-bold text-primary">{withAllow(totals.commission, allowanceTotal, 'Elaun HQ')}</span>,
     };
     // Effective commission cost (payout ÷ the revenue basis) — the CEO's "how expensive" lens.
     const komPctCol: Col = { key: 'kompct', label: 'Komisyen %', align: 'right', headClass: 'text-muted-foreground', cell: (r) => pctOf(r.commission, basisIsCollection ? r.collection : r.nettSales), total: pctOf(totals.commission, totalBasis) };
