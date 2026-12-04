@@ -74,6 +74,7 @@ interface PnlConfig {
   deduct_spend: boolean;
   kpi_type: 'roas' | 'range_sales';
   tiers: Tier[];
+  salary_team_view?: boolean; // tenant lets its marketers see the whole team's salary (e.g. akhirulnaim)
 }
 
 interface SalaryRow {
@@ -159,9 +160,24 @@ const NETT_TAX_HQ: Record<string, { pct: number; sku?: RegExp }[]> = {
 const AccountSalary: React.FC = () => {
   const { members, nameByIdstaff, invoiceByIdstaff } = useTeam();
   const { profile } = useAuth();
-  // A marketer sees ONLY their own row (own data).
+  // A marketer sees ONLY their own row (own data) — unless the tenant turned on team view (see teamView).
   const isMarketer = profile?.role === 'marketer';
   const ownIdStaff = profile?.idstaff || '';
+
+  const { data: config, isLoading: configLoading } = useQuery<PnlConfig | null>({
+    queryKey: ['salary-pnl-config'],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any).from('pnl_config').select('*').maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return { ...data, tiers: Array.isArray(data.tiers) ? data.tiers : [] } as PnlConfig;
+    },
+  });
+  // Team view (PNL Config salary_team_view, owner 2026-12-04): a marketer sees every staff's row, not
+  // only their own. RLS limits a marketer to their own orders/spends, so the team's rows come from the
+  // salary_team_orders / salary_team_spends definer RPCs (they return nothing unless the tenant enabled it).
+  const teamView = isMarketer && !!config?.salary_team_view;
+  const sourceReady = !isMarketer || !configLoading; // a marketer waits for the config to pick the source
 
   const [pendingStart, setPendingStart] = useState(getMalaysiaStartOfMonth());
   const [pendingEnd, setPendingEnd] = useState(getMalaysiaEndOfMonth());
@@ -249,7 +265,8 @@ const AccountSalary: React.FC = () => {
   const staffLocked = isMarketer && !!myLock;
   // Show the Lock columns: to HQ whenever any lock exists, to a staff only when
   // their own row is locked.
-  const showLockCols = (!isMarketer && locks.length > 0) || staffLocked;
+  // Team view: like HQ, every staff's lock is shown (still no Lock/Unlock buttons for a marketer).
+  const showLockCols = ((!isMarketer || teamView) && locks.length > 0) || staffLocked;
 
   // Freeze a staff's commission for the current period, snapshotting everything
   // the frozen Bundle/Slip views need (row, config flags, bundle groups).
@@ -293,8 +310,13 @@ const AccountSalary: React.FC = () => {
   };
 
   const { data: allOrders = [], isLoading: ordersLoading } = useQuery<Order[]>({
-    queryKey: ['salary-orders', startDate, endDate],
+    queryKey: ['salary-orders', startDate, endDate, teamView],
+    enabled: sourceReady,
     queryFn: async () => {
+      if (teamView) {
+        return (await fetchAllRows(() =>
+          (supabase as any).rpc('salary_team_orders', { p_start: startDate, p_end: endDate }))) as Order[];
+      }
       const data = await fetchAllRows(() =>
         (supabase as any)
           .from('customer_purchases')
@@ -312,9 +334,13 @@ const AccountSalary: React.FC = () => {
   // They aren't sales yet (src/lib/pospada.ts) — shown only in their own columns, never in the paid commission.
   const [withPospada, setWithPospada] = useState(false);
   const { data: pospadaOrders = [] } = useQuery<Order[]>({
-    queryKey: ['salary-pospada', startDate, endDate],
-    enabled: withPospada,
+    queryKey: ['salary-pospada', startDate, endDate, teamView],
+    enabled: withPospada && sourceReady,
     queryFn: async () => {
+      if (teamView) {
+        return (await fetchAllRows(() =>
+          (supabase as any).rpc('salary_team_orders', { p_start: startDate, p_end: endDate, p_pospada: true }))) as Order[];
+      }
       const data = await fetchAllRows(() =>
         (supabase as any)
           .from('customer_purchases')
@@ -329,8 +355,13 @@ const AccountSalary: React.FC = () => {
   });
 
   const { data: spends = [], isLoading: spendsLoading } = useQuery<Spend[]>({
-    queryKey: ['salary-spends', startDate, endDate],
+    queryKey: ['salary-spends', startDate, endDate, teamView],
+    enabled: sourceReady,
     queryFn: async () => {
+      if (teamView) {
+        return (await fetchAllRows(() =>
+          (supabase as any).rpc('salary_team_spends', { p_start: startDate, p_end: endDate }))) as Spend[];
+      }
       const data = await fetchAllRows(() =>
         (supabase as any)
           .from('spends')
@@ -339,16 +370,6 @@ const AccountSalary: React.FC = () => {
           .lte('tarikh_spend', endDate)
       );
       return data as Spend[];
-    },
-  });
-
-  const { data: config, isLoading: configLoading } = useQuery<PnlConfig | null>({
-    queryKey: ['salary-pnl-config'],
-    queryFn: async () => {
-      const { data, error } = await (supabase as any).from('pnl_config').select('*').maybeSingle();
-      if (error) throw error;
-      if (!data) return null;
-      return { ...data, tiers: Array.isArray(data.tiers) ? data.tiers : [] } as PnlConfig;
     },
   });
 
@@ -509,7 +530,7 @@ const AccountSalary: React.FC = () => {
     });
 
     // Sales staff only — Logistic and HR don't earn sales commission.
-    const staff = members.filter((m) => !m.is_client && m.is_active !== false && !NON_SALES_ROLES.has(m.role || '') && (!isMarketer || m.idstaff === ownIdStaff));
+    const staff = members.filter((m) => !m.is_client && m.is_active !== false && !NON_SALES_ROLES.has(m.role || '') && (!isMarketer || teamView || m.idstaff === ownIdStaff));
 
     const matchTier = (kpi: number): Tier | null =>
       config.tiers.find((t) => kpi >= t.start && (t.end == null || kpi <= t.end)) || null;
@@ -604,7 +625,7 @@ const AccountSalary: React.FC = () => {
       };
     });
     return rows.sort((x, y) => y.commission - x.commission);
-  }, [productOrders, productSpends, productPospada, withPospada, members, nameByIdstaff, config, isMarketer, ownIdStaff, productRules, psBundles, psProductNames, collStart, collEnd, nettTaxRules]);
+  }, [productOrders, productSpends, productPospada, withPospada, members, nameByIdstaff, config, isMarketer, teamView, ownIdStaff, productRules, psBundles, psProductNames, collStart, collEnd, nettTaxRules]);
 
   const totals = useMemo(() => salaryRows.reduce(
     (acc, r) => ({
