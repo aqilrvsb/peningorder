@@ -107,7 +107,8 @@ interface SalaryRow {
   nettTaxCombined?: number; // the same on Nett Sales + open bookings ("NETT TAX Combine" card)
 }
 
-// Bundles with the same Profit Sharing %: percent × (Collection − postage of those orders).
+// Bundles with the same Profit Sharing %: percent × Collection − postage of those orders (RM10 per
+// order, deducted in full after the % — owner 2026-12-04; was percent × (Collection − postage)).
 interface ExtraCommission {
   label: string;
   percent: number;
@@ -420,7 +421,7 @@ const AccountSalary: React.FC = () => {
     : config?.revenue_basis === 'collection';
 
   // PNL Config = Profit Sharing → a bundle with its own % is paid on that instead:
-  // % × (Collection − postage) of its orders (Cash, even if returned, + COD Success). Other bundles follow PNL Config.
+  // % × Collection − postage of its orders (Cash, even if returned, + COD Success). Other bundles follow PNL Config.
   // One group per % (e.g. every Ajwa bundle at 30% → "Bundle 30%").
   // Collection basis: also show the commission worked out on Nett Sales (owner 2026-10-25).
   const showNettComm = !!config && config.revenue_basis === 'collection';
@@ -556,8 +557,9 @@ const AccountSalary: React.FC = () => {
       const qualifyOrders = collBasis ? a.cntColl : a.cntNett;
       const extras: ExtraCommission[] = productRules.map((rule, i) => {
         const ra = ruleAgg[m.idstaff]?.[i] || { sales: 0, ret: 0, coll: 0, cnt: 0, post: 0, postAll: 0 };
-        // Owner 2026-11-04: % × (Collection − postage of those collected orders).
-        return { label: rule.label, percent: rule.percent, sales: ra.sales, basis: ra.coll, postage: ra.post, orders: ra.cnt, commission: ((ra.coll - ra.post) * rule.percent) / 100 };
+        // Owner 2026-12-04: % × Collection, then minus the full postage of those collected orders
+        // (RM10 per order). With HQ paying the owner 35%, NETT TAX = 5% + that postage.
+        return { label: rule.label, percent: rule.percent, sales: ra.sales, basis: ra.coll, postage: ra.post, orders: ra.cnt, commission: (ra.coll * rule.percent) / 100 - ra.post };
       });
       const extraCommission = extras.reduce((s, e) => s + e.commission, 0);
       const ov = overall[m.idstaff] || { sales: 0, ret: 0, pcod: 0, coll: 0 };
@@ -592,7 +594,7 @@ const AccountSalary: React.FC = () => {
       const mainCommission = tier ? (base * commissionPercent) / 100 : 0;
 
       // The commission on Nett Sales (Sales − Return) — PNL part with the costs of the orders counted as
-      // sales, plus bundle % × (sales − return − postage). `add` = extra not-yet-sales (open Pospada bookings).
+      // sales, plus bundle % × (sales − return) − postage. `add` = extra not-yet-sales (open Pospada bookings).
       const nettCommission = (add?: PosAgg) => {
         const ns = nettSales + (add?.pnlSales || 0);
         const roasN = a.spend > 0 ? (a.totalSales + (add?.pnlSales || 0)) / a.spend : 0;
@@ -607,8 +609,9 @@ const AccountSalary: React.FC = () => {
         const extraN = productRules.reduce((s, rule, i) => {
           const ra = ruleAgg[m.idstaff]?.[i];
           const ad = add?.rule[i];
-          const basis = (ra ? ra.sales - ra.ret - ra.postAll : 0) + (ad ? ad.sales - ad.post : 0);
-          return s + (basis * rule.percent) / 100;
+          const sales = (ra ? ra.sales - ra.ret : 0) + (ad ? ad.sales : 0);
+          const post = (ra ? ra.postAll : 0) + (ad ? ad.post : 0);
+          return s + (sales * rule.percent) / 100 - post;
         }, 0);
         return mainN + extraN;
       };
@@ -732,7 +735,20 @@ const AccountSalary: React.FC = () => {
     const collCol: Col = { key: 'coll', label: showAllColl ? 'Collection (PNL)' : 'Collection', align: 'right', headClass: 'text-green-600 dark:text-green-400', cell: (r) => <span className="text-green-600 dark:text-green-400">{fmtRM(r.collection)}</span>, total: <span className="text-green-600 dark:text-green-400">{fmtRM(totals.collection)}</span> };
     const spendCol: Col = { key: 'spend', label: 'Spend', align: 'right', headClass: 'text-red-600 dark:text-red-400', cell: (r) => <span className="text-red-600 dark:text-red-400">{fmtRM(r.spend)}</span>, total: <span className="text-red-600 dark:text-red-400">{fmtRM(totals.spend)}</span> };
     const productCol: Col = { key: 'product', label: 'Cost Product', align: 'right', cell: (r) => fmtRM(r.costProduct), total: fmtRM(totals.costProduct) };
-    const postageCol: Col = { key: 'postage', label: 'Postage', align: 'right', cell: (r) => fmtRM(r.postage), total: fmtRM(totals.postage) };
+    // Postage = the PNL part + every bundle-% group's postage (deducted from that group's commission),
+    // so staff see the full postage taken off them (owner 2026-12-04).
+    const bundlePost = (r: SalaryRow) => (r.extras || []).reduce((s, e) => s + (e.postage || 0), 0);
+    const postSplit = (pnl: number, perRule: number[]) => (perRule.some((v) => v > 0)
+      ? <span className="block text-[11px] font-normal text-muted-foreground">{[
+          ...productRules.map((rule, i) => (perRule[i] > 0 ? `${rule.label} ${fmtRM(perRule[i])}` : '')),
+          pnl > 0 ? `PNL ${fmtRM(pnl)}` : '',
+        ].filter(Boolean).join(' · ')}</span>
+      : null);
+    const postageCol: Col = {
+      key: 'postage', label: 'Postage', align: 'right',
+      cell: (r) => <span>{fmtRM(r.postage + bundlePost(r))}{postSplit(r.postage, productRules.map((_, i) => r.extras?.[i]?.postage || 0))}</span>,
+      total: <span>{fmtRM(totals.postage + totals.extrasPostage.reduce((s, v) => s + v, 0))}{postSplit(totals.postage, totals.extrasPostage)}</span>,
+    };
     const grossCol: Col = { key: 'gross', label: 'Gross Profit', align: 'right', headClass: 'text-blue-600 dark:text-blue-400', cell: (r) => <span className="text-blue-600 dark:text-blue-400">{fmtRM(r.base)}</span>, total: <span className="text-blue-600 dark:text-blue-400">{fmtRM(totals.base)}</span> };
     const roasCol: Col = { key: 'roas', label: 'ROAS', align: 'right', headClass: 'text-amber-600 dark:text-amber-400', cell: (r) => <span className="text-amber-600 dark:text-amber-400">{r.roas.toFixed(2)}x</span> };
     const pctCol: Col = { key: 'pct', label: 'Comm %', align: 'right', cell: (r) => `${r.commissionPercent}%` };
@@ -741,7 +757,7 @@ const AccountSalary: React.FC = () => {
     const commissionCol: Col = { key: 'commission', label: showNettComm ? 'Commission Collection' : 'Commission', align: 'right', headClass: 'text-primary font-semibold', cell: (r) => <span className="font-bold text-primary">{fmtRM(r.commission)}</span>, total: <span className="font-bold text-primary">{fmtRM(totals.commission)}</span> };
     // Effective commission cost (payout ÷ the revenue basis) — the CEO's "how expensive" lens.
     const komPctCol: Col = { key: 'kompct', label: 'Komisyen %', align: 'right', headClass: 'text-muted-foreground', cell: (r) => pctOf(r.commission, basisIsCollection ? r.collection : r.nettSales), total: pctOf(totals.commission, totalBasis) };
-    // Bundles with their own Profit Sharing % (e.g. Ajwa 30% × (Collection − Postage)) — one column per %.
+    // Bundles with their own Profit Sharing % (e.g. Ajwa 30% × Collection − Postage) — one column per %.
     const ruleCols: Col[] = productRules.map((rule, i) => ({
       key: `rule${i}`,
       label: rule.label,
@@ -750,13 +766,13 @@ const AccountSalary: React.FC = () => {
       cell: (r) => (
         <span className="text-emerald-600 dark:text-emerald-400">
           {fmtRM(r.extras?.[i]?.commission || 0)}
-          <span className="block text-[11px] text-muted-foreground">dari {fmtRM(r.extras?.[i]?.basis || 0)} − pos {fmtRM(r.extras?.[i]?.postage || 0)}</span>
+          <span className="block text-[11px] text-muted-foreground">{rule.percent}% × {fmtRM(r.extras?.[i]?.basis || 0)} − pos {fmtRM(r.extras?.[i]?.postage || 0)}</span>
         </span>
       ),
       total: (
         <span className="text-emerald-600 dark:text-emerald-400">
           {fmtRM(totals.extras[i] || 0)}
-          <span className="block text-[11px] font-normal text-muted-foreground">dari {fmtRM(totals.extrasBasis[i] || 0)} − pos {fmtRM(totals.extrasPostage[i] || 0)}</span>
+          <span className="block text-[11px] font-normal text-muted-foreground">{rule.percent}% × {fmtRM(totals.extrasBasis[i] || 0)} − pos {fmtRM(totals.extrasPostage[i] || 0)}</span>
         </span>
       ),
     }));
@@ -851,7 +867,7 @@ const AccountSalary: React.FC = () => {
         else if (c.key === 'return') row['Return'] = r.returnSales.toFixed(2);
         else if (c.key === 'spend') row['Spend'] = r.spend.toFixed(2);
         else if (c.key === 'product') row['Cost Product'] = r.costProduct.toFixed(2);
-        else if (c.key === 'postage') row['Postage'] = r.postage.toFixed(2);
+        else if (c.key === 'postage') row['Postage'] = (r.postage + (r.extras || []).reduce((s, e) => s + (e.postage || 0), 0)).toFixed(2);
         else if (c.key === 'gross') row['Gross Profit'] = r.base.toFixed(2);
         else if (c.key === 'roas') row['ROAS'] = r.roas.toFixed(2);
         else if (c.key === 'pct') row['Comm %'] = r.commissionPercent;
@@ -952,7 +968,7 @@ const AccountSalary: React.FC = () => {
       const totalOrders = groups.reduce((s, g) => s + g.orders.length, 0);
       tableHead = `<tr><th class="desc">Bundle</th><th class="amt">Kuantiti</th><th class="amt">Komisyen</th></tr>`;
       rowsHtml = (groups.map((g, i) => `<tr class="clickable" onclick="showG(${i})"><td class="desc"><b>${esc(g.name)}</b>${g.sku ? ` <span style="color:#111827">(${esc(g.sku)})</span>` : ''} <span class="hint">— klik untuk lihat order</span></td><td class="amt">${g.orders.length}</td><td class="amt">${money(g.sum)}</td></tr>`).join('')
-        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × (Collection ${money(e.basis)} − Postage ${money(e.postage || 0)}) <span class="hint">(Cash + COD Success)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
+        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × Collection ${money(e.basis)} − Postage ${money(e.postage || 0)} <span class="hint">(Cash + COD Success)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
         || `<tr><td class="desc" colspan="3" style="color:#9ca3af">Tiada order layak untuk tempoh ini.</td></tr>`;
       summaryRightHtml = `<div class="party" style="text-align:right"><div class="lbl">Ringkasan</div><div>Bil. Order: <b>${totalOrders}</b></div><div>Jumlah Bundle: <b>${groups.length}</b></div></div>`;
       modalHtml = `<div id="ov" class="ov" onclick="if(event.target===this)hideG()"><div class="mdl"><div class="mhead"><span id="mt"></span><button onclick="hideG()">&#10005;</button></div><div class="mbody"><table class="mtab"><thead><tr><th>ID Order</th><th>Tarikh</th><th>Produk</th><th>Nama</th><th>Telefon</th><th>Tracking</th><th class="amt">Komisyen</th></tr></thead><tbody id="mb"></tbody></table></div></div></div>`;
@@ -974,8 +990,9 @@ const AccountSalary: React.FC = () => {
       }
       extras.forEach((e) => {
         lines.push({ label: `${e.label} — Collection (Cash + COD Success)`, amount: e.basis, sub: true });
-        lines.push({ label: `${e.label} — (−) Kos Postage`, amount: -(e.postage || 0), muted: true });
-        lines.push({ label: `Komisyen ${e.label} — ${e.percent}% × (Collection − Postage)`, amount: e.commission, strong: true });
+        lines.push({ label: `${e.label} — ${e.percent}% × Collection`, amount: (e.basis * e.percent) / 100 });
+        lines.push({ label: `${e.label} — (−) Kos Postage (${e.orders} order)`, amount: -(e.postage || 0), muted: true });
+        lines.push({ label: `Komisyen ${e.label} — ${e.percent}% × Collection − Postage`, amount: e.commission, strong: true });
       });
       tableHead = `<tr><th class="desc">Keterangan</th><th class="amt">Jumlah</th></tr>`;
       rowsHtml = lines.map((l) => `<tr class="${l.strong ? 'strong' : ''} ${l.sub ? 'sub' : ''} ${l.muted ? 'muted' : ''}"><td class="desc">${esc(l.label)}</td><td class="amt">${l.amount < 0 ? '−' : ''}RM ${formatNumber(Math.abs(l.amount))}</td></tr>`).join('');
@@ -1131,7 +1148,7 @@ const AccountSalary: React.FC = () => {
           )}
           {productRules.length > 0 && (
             <span className="basis-full text-emerald-700 dark:text-emerald-400">
-              Bundle dengan Profit Sharing sendiri (<b>{productRules.map((r) => `${r.percent}%`).join(', ')}</b>): komisyen = <b>% × (Collection − Postage)</b> order bundle itu (Cash — termasuk yang return — + COD yang dah Success; COD return tak dikira). Sales, kos & spend bundle ini tak masuk kiraan PNL di atas.
+              Bundle dengan Profit Sharing sendiri (<b>{productRules.map((r) => `${r.percent}%`).join(', ')}</b>): komisyen = <b>% × Collection − Postage</b> order bundle itu (postage ditolak penuh selepas %) (Cash — termasuk yang return — + COD yang dah Success; COD return tak dikira). Sales, kos & spend bundle ini tak masuk kiraan PNL di atas.
             </span>
           )}
         </div>
