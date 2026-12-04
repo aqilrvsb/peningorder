@@ -26,6 +26,10 @@ verify_jwt = false
 [functions.ninjavan-order]
 verify_jwt = false
 
+# pg_cron caller; checks x-cron-secret (platform_secrets.cron_secret) itself.
+[functions.jnt-track-sync]
+verify_jwt = false
+
 [functions.ninjavan-cancel]
 verify_jwt = false
 
