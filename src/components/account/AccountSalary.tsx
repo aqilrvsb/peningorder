@@ -97,8 +97,7 @@ interface SalaryRow {
   mainCommission?: number; // PNL Config part only (older lock snapshots don't have it)
   allSales?: number; // every order incl. bundle-% ones (Total Sales keseluruhan)
   allReturn?: number;
-  pendingCod?: number; // COD still on the way: Shipped, not collected (owner 2026-12-04)
-  awaitingRemit?: number; // COD delivered (Success) but the courier hasn't remitted the money yet
+  pendingCod?: number; // COD still on the way: Shipped (owner 2026-12-04)
   allCollection?: number; // Collection of every order (PNL + bundle %)
   commissionNett?: number; // Collection basis only: the same commission worked out on Nett Sales
   extras?: ExtraCommission[]; // bundles paid on their own Profit Sharing % (e.g. Ajwa 30%)
@@ -119,13 +118,13 @@ interface ExtraCommission {
   commission: number;
 }
 
-// Salary "Collection" (owner 2026-10-25): Cash / Pickup = money already in, so it counts even when the
-// parcel is returned; COD counts only once marked Collected (date_payment), and a returned COD never does.
+// Salary "Collection": Cash / Pickup = money already in, so it counts even when the parcel is returned
+// (owner 2026-10-25). COD counts once delivered — Success — without waiting for the courier's remit
+// (owner 2026-12-04; was: only once date_payment was set). A returned COD never counts.
 const isSalaryCollected = (o: { type_payment?: string | null; kurier?: string | null; delivery_status?: string | null; date_payment?: string | null }) => {
   const isCod = o.type_payment === 'COD' || (o.kurier || '').includes('COD');
   if (!isCod) return true;
-  if (o.delivery_status === 'Return' || o.delivery_status === 'Failed') return false;
-  return !!o.date_payment;
+  return o.delivery_status === 'Success';
 };
 
 // Salary "Return" (owner 2026-11-04): only a returned COD. A Cash order is paid, so even when the
@@ -193,7 +192,7 @@ const AccountSalary: React.FC = () => {
 
   // Optional collection-date range (owner 2026-11-16). The sales (order date) range always applies;
   // when this is set too, an order only counts as Collection if it was collected inside it
-  // (COD: date_payment; Cash: its payment date, else the order date).
+  // (its payment / remit date, else the order date).
   const [pendingCollStart, setPendingCollStart] = useState('');
   const [pendingCollEnd, setPendingCollEnd] = useState('');
   const [collStart, setCollStart] = useState('');
@@ -206,13 +205,11 @@ const AccountSalary: React.FC = () => {
     const d = String(o.date_payment || o.date_order || '').slice(0, 10);
     return !!d && (!collStart || d >= collStart) && (!collEnd || d <= collEnd);
   };
-  // Owner 2026-12-04: Pending COD = Shipped only (parcel still on the way). A delivered (Success) COD
-  // whose money the courier hasn't remitted yet is "Tunggu Remit" — only ParcelDaily parcels; a
-  // skip-courier bundle (Ajwa) gets its collection date when it turns Success, so never waits here.
+  // Owner 2026-12-04: Pending COD = a COD that's Shipped (parcel still on the way). Delivered (Success)
+  // COD is already Collection; an unshipped (Pending) order is only in Total Sales.
   const isPendingCod = (o: any) => o.delivery_status === 'Shipped' && !isSalaryCollected(o);
-  const isAwaitingRemit = (o: any) => o.delivery_status === 'Success' && !isSalaryCollected(o);
-  // Return / Pending COD / Tunggu Remit cell → the orders behind it. idStaff null = TOTAL row.
-  type ListKind = 'return' | 'pcod' | 'remit';
+  // Return / Pending COD cell → the orders behind it. idStaff null = TOTAL row.
+  type ListKind = 'return' | 'pcod';
   const [orderList, setOrderList] = useState<{ kind: ListKind; idStaff: string | null; name: string } | null>(null);
   // Main product ('' = all). Orders match by their bundle's products, spends by product name.
   const [productFilter, setProductFilter] = useState('');
@@ -414,7 +411,7 @@ const AccountSalary: React.FC = () => {
     : config?.revenue_basis === 'collection';
 
   // PNL Config = Profit Sharing → a bundle with its own % is paid on that instead:
-  // % × (Collection − postage) of its orders (Cash, even if returned, + COD Collected). Other bundles follow PNL Config.
+  // % × (Collection − postage) of its orders (Cash, even if returned, + COD Success). Other bundles follow PNL Config.
   // One group per % (e.g. every Ajwa bundle at 30% → "Bundle 30%").
   // Collection basis: also show the commission worked out on Nett Sales (owner 2026-10-25).
   const showNettComm = !!config && config.revenue_basis === 'collection';
@@ -467,20 +464,19 @@ const AccountSalary: React.FC = () => {
 
     // Whole-picture numbers per staff, every order (PNL + bundle %): Total Sales, Return,
     // and COD delivered but not yet collected (same as Finance → Pending COD Collection).
-    const overall: Record<string, { sales: number; ret: number; pcod: number; remit: number; coll: number }> = {};
+    const overall: Record<string, { sales: number; ret: number; pcod: number; coll: number }> = {};
 
     productOrders.forEach((o) => {
       const id = o.marketer_id_staff || '';
       if (!id) return;
-      const ov = (overall[id] ||= { sales: 0, ret: 0, pcod: 0, remit: 0, coll: 0 });
+      const ov = (overall[id] ||= { sales: 0, ret: 0, pcod: 0, coll: 0 });
       const s = Number(o.total_sale) || 0;
       ov.sales += s;
       if (isSalaryReturn(o)) ov.ret += s;
-      // Collection (all products), then the uncollected COD split: Pending COD (Shipped) and
-      // Tunggu Remit (Success, courier not paid yet). Unshipped (Pending) orders are in Total Sales only.
+      // Collection (all products): Cash + delivered (Success) COD. Pending COD = COD still Shipped.
+      // Unshipped (Pending) orders are in Total Sales only.
       if (isCollected(o)) ov.coll += s;
       else if (isPendingCod(o)) ov.pcod += s;
-      else if (isAwaitingRemit(o)) ov.remit += s;
       const ri = ruleOfOrder(o);
       if (ri >= 0) {
         const ra = ensureRule(id)[ri];
@@ -490,7 +486,7 @@ const AccountSalary: React.FC = () => {
         const pos = Number(o.cost_postage) || 0;
         const tax = (sale * ownerMarginPct(o)) / 100 + pos;
         if (!isSalaryReturn(o)) { ra.postAll += pos; ra.taxAll += tax; } // Nett: postage of the orders counted as sales only
-        if (isCollected(o)) { ra.coll += sale; ra.cnt += 1; ra.post += pos; ra.tax += tax; } // Cash (even if returned) + COD Collected
+        if (isCollected(o)) { ra.coll += sale; ra.cnt += 1; ra.post += pos; ra.tax += tax; } // Cash (even if returned) + COD Success
         return;
       }
       const a = ensure(id);
@@ -555,8 +551,8 @@ const AccountSalary: React.FC = () => {
         return { label: rule.label, percent: rule.percent, sales: ra.sales, basis: ra.coll, postage: ra.post, orders: ra.cnt, commission: ((ra.coll - ra.post) * rule.percent) / 100 };
       });
       const extraCommission = extras.reduce((s, e) => s + e.commission, 0);
-      const ov = overall[m.idstaff] || { sales: 0, ret: 0, pcod: 0, remit: 0, coll: 0 };
-      const whole = { allSales: ov.sales, allReturn: ov.ret, pendingCod: ov.pcod, awaitingRemit: ov.remit, allCollection: ov.coll };
+      const ov = overall[m.idstaff] || { sales: 0, ret: 0, pcod: 0, coll: 0 };
+      const whole = { allSales: ov.sales, allReturn: ov.ret, pendingCod: ov.pcod, allCollection: ov.coll };
 
       // Komisyen Order: commission = sum of per-bundle komisyen for qualifying orders.
       if (komOrder) {
@@ -652,7 +648,6 @@ const AccountSalary: React.FC = () => {
       allSales: acc.allSales + (r.allSales ?? r.totalSales),
       allReturn: acc.allReturn + (r.allReturn ?? r.returnSales),
       pendingCod: acc.pendingCod + (r.pendingCod ?? 0),
-      awaitingRemit: acc.awaitingRemit + (r.awaitingRemit ?? 0),
       allCollection: acc.allCollection + (r.allCollection ?? r.collection),
       commissionNett: acc.commissionNett + (r.commissionNett ?? 0),
       pospadaSales: acc.pospadaSales + (r.pospadaSales ?? 0),
@@ -662,7 +657,7 @@ const AccountSalary: React.FC = () => {
     }),
     {
       totalSales: 0, nettSales: 0, collection: 0, returnSales: 0, spend: 0, costProduct: 0, postage: 0, base: 0, commission: 0, mainCommission: 0, qualifyOrders: 0,
-      allSales: 0, allReturn: 0, pendingCod: 0, awaitingRemit: 0, allCollection: 0, commissionNett: 0, pospadaSales: 0, commissionCombined: 0,
+      allSales: 0, allReturn: 0, pendingCod: 0, allCollection: 0, commissionNett: 0, pospadaSales: 0, commissionCombined: 0,
       nettTax: 0, nettTaxCombined: 0,
       extras: productRules.map(() => 0), extrasBasis: productRules.map(() => 0), extrasPostage: productRules.map(() => 0),
     },
@@ -673,8 +668,7 @@ const AccountSalary: React.FC = () => {
     if (!orderList) return [];
     const ids = orderList.idStaff ? new Set([orderList.idStaff]) : new Set(salaryRows.map((r) => r.idStaff));
     return productOrders
-      .filter((o: any) => ids.has(o.marketer_id_staff || '')
-        && (orderList.kind === 'return' ? isSalaryReturn(o) : orderList.kind === 'remit' ? isAwaitingRemit(o) : isPendingCod(o)))
+      .filter((o: any) => ids.has(o.marketer_id_staff || '') && (orderList.kind === 'return' ? isSalaryReturn(o) : isPendingCod(o)))
       .sort((a: any, b: any) => String(a.date_order || '').localeCompare(String(b.date_order || '')));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderList, productOrders, salaryRows, collStart, collEnd]);
@@ -716,13 +710,8 @@ const AccountSalary: React.FC = () => {
       cell: (r) => <span className="text-amber-600 dark:text-amber-400">{listBtn(r.pendingCod ?? 0, 'pcod', r.idStaff, r.name, fmtRM(r.pendingCod ?? 0))}</span>,
       total: <span className="text-amber-600 dark:text-amber-400">{listBtn(totals.pendingCod, 'pcod', null, 'Semua staff', fmtRM(totals.pendingCod))}</span>,
     };
-    const awaitingRemitCol: Col = {
-      key: 'remit', label: 'Tunggu Remit', align: 'right', headClass: 'text-sky-600 dark:text-sky-400',
-      cell: (r) => <span className="text-sky-600 dark:text-sky-400">{listBtn(r.awaitingRemit ?? 0, 'remit', r.idStaff, r.name, fmtRM(r.awaitingRemit ?? 0))}</span>,
-      total: <span className="text-sky-600 dark:text-sky-400">{listBtn(totals.awaitingRemit, 'remit', null, 'Semua staff', fmtRM(totals.awaitingRemit))}</span>,
-    };
-    cols.push(allSalesCol, allReturnCol, pendingCodCol, awaitingRemitCol);
-    // Collection of every order (alongside Return / Pending COD / Tunggu Remit). Skipped when it
+    cols.push(allSalesCol, allReturnCol, pendingCodCol);
+    // Collection of every order (alongside Return / Pending COD). Skipped when it
     // would repeat the PNL Collection column (Collection basis, no bundle %).
     const showAllColl = productRules.length > 0 || !basisIsCollection || isKomisyenOrder;
     if (showAllColl) cols.push({
@@ -846,7 +835,6 @@ const AccountSalary: React.FC = () => {
           row['Return %'] = sales > 0 ? `${((ret / sales) * 100).toFixed(1)}%` : '0%';
         }
         else if (c.key === 'pcod') row['Pending COD'] = (r.pendingCod ?? 0).toFixed(2);
-        else if (c.key === 'remit') row['Tunggu Remit'] = (r.awaitingRemit ?? 0).toFixed(2);
         else if (c.key === 'allcoll') row['Collection'] = (r.allCollection ?? r.collection).toFixed(2);
         else if (c.key === 'total') row['Total Sales'] = r.totalSales.toFixed(2);
         else if (c.key === 'nett') row['Nett Sales'] = r.nettSales.toFixed(2);
@@ -955,7 +943,7 @@ const AccountSalary: React.FC = () => {
       const totalOrders = groups.reduce((s, g) => s + g.orders.length, 0);
       tableHead = `<tr><th class="desc">Bundle</th><th class="amt">Kuantiti</th><th class="amt">Komisyen</th></tr>`;
       rowsHtml = (groups.map((g, i) => `<tr class="clickable" onclick="showG(${i})"><td class="desc"><b>${esc(g.name)}</b>${g.sku ? ` <span style="color:#111827">(${esc(g.sku)})</span>` : ''} <span class="hint">— klik untuk lihat order</span></td><td class="amt">${g.orders.length}</td><td class="amt">${money(g.sum)}</td></tr>`).join('')
-        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × (Collection ${money(e.basis)} − Postage ${money(e.postage || 0)}) <span class="hint">(Cash + COD Collected)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
+        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × (Collection ${money(e.basis)} − Postage ${money(e.postage || 0)}) <span class="hint">(Cash + COD Success)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
         || `<tr><td class="desc" colspan="3" style="color:#9ca3af">Tiada order layak untuk tempoh ini.</td></tr>`;
       summaryRightHtml = `<div class="party" style="text-align:right"><div class="lbl">Ringkasan</div><div>Bil. Order: <b>${totalOrders}</b></div><div>Jumlah Bundle: <b>${groups.length}</b></div></div>`;
       modalHtml = `<div id="ov" class="ov" onclick="if(event.target===this)hideG()"><div class="mdl"><div class="mhead"><span id="mt"></span><button onclick="hideG()">&#10005;</button></div><div class="mbody"><table class="mtab"><thead><tr><th>ID Order</th><th>Tarikh</th><th>Produk</th><th>Nama</th><th>Telefon</th><th>Tracking</th><th class="amt">Komisyen</th></tr></thead><tbody id="mb"></tbody></table></div></div></div>`;
@@ -976,7 +964,7 @@ const AccountSalary: React.FC = () => {
         lines.push({ label: `Komisyen${lain} — ${r.commissionPercent}% × ${bc ? 'Collection' : 'Nett Sales'}`, amount: mainComm, strong: true });
       }
       extras.forEach((e) => {
-        lines.push({ label: `${e.label} — Collection (Cash + COD Collected)`, amount: e.basis, sub: true });
+        lines.push({ label: `${e.label} — Collection (Cash + COD Success)`, amount: e.basis, sub: true });
         lines.push({ label: `${e.label} — (−) Kos Postage`, amount: -(e.postage || 0), muted: true });
         lines.push({ label: `Komisyen ${e.label} — ${e.percent}% × (Collection − Postage)`, amount: e.commission, strong: true });
       });
@@ -1123,7 +1111,7 @@ const AccountSalary: React.FC = () => {
             <span>Asas: <b className="text-foreground">Komisyen Order</b> — komisyen bundle (setup Logistic), dikira untuk order <b className="text-foreground">{basisIsCollection ? 'yang dah Collect' : 'Total Sales − Return'}</b>.</span>
           ) : (
             <>
-              <span>Asas: <b className="text-foreground">{basisIsCollection ? 'Collection' : 'Nett Sales'}</b>{basisIsCollection && ' (Cash termasuk yang return + COD yang dah Collected)'}</span>
+              <span>Asas: <b className="text-foreground">{basisIsCollection ? 'Collection' : 'Nett Sales'}</b>{basisIsCollection && ' (Cash termasuk yang return + COD yang dah Success)'}</span>
               <span>Komisyen: <b className="text-foreground">{isProfitSharing ? 'Profit Sharing (Gross)' : 'Percent Direct'}</b></span>
               {isProfitSharing && (
                 <span>Tolak: <b className="text-foreground">{[config.deduct_postage && 'Postage', config.deduct_product && 'Product', config.deduct_spend && 'Spend'].filter(Boolean).join(', ') || '—'}</b></span>
@@ -1134,7 +1122,7 @@ const AccountSalary: React.FC = () => {
           )}
           {productRules.length > 0 && (
             <span className="basis-full text-emerald-700 dark:text-emerald-400">
-              Bundle dengan Profit Sharing sendiri (<b>{productRules.map((r) => `${r.percent}%`).join(', ')}</b>): komisyen = <b>% × (Collection − Postage)</b> order bundle itu (Cash — termasuk yang return — + COD yang dah Collected; COD return tak dikira). Sales, kos & spend bundle ini tak masuk kiraan PNL di atas.
+              Bundle dengan Profit Sharing sendiri (<b>{productRules.map((r) => `${r.percent}%`).join(', ')}</b>): komisyen = <b>% × (Collection − Postage)</b> order bundle itu (Cash — termasuk yang return — + COD yang dah Success; COD return tak dikira). Sales, kos & spend bundle ini tak masuk kiraan PNL di atas.
             </span>
           )}
         </div>
@@ -1451,13 +1439,13 @@ const AccountSalary: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Return / Pending COD / Tunggu Remit → the orders behind the figure */}
+      {/* Return / Pending COD → the orders behind the figure */}
       <Dialog open={!!orderList} onOpenChange={(o) => { if (!o) setOrderList(null); }}>
         <DialogContent className="max-w-6xl max-h-[85vh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
-              <IconTile icon={orderList?.kind === 'return' ? RotateCcw : Wallet} tone={orderList?.kind === 'return' ? 'red' : orderList?.kind === 'remit' ? 'cyan' : 'amber'} size="sm" />
-              {orderList?.kind === 'return' ? 'Return' : orderList?.kind === 'remit' ? 'Tunggu Remit' : 'Pending COD'} — {orderList?.name}
+              <IconTile icon={orderList?.kind === 'return' ? RotateCcw : Wallet} tone={orderList?.kind === 'return' ? 'red' : 'amber'} size="sm" />
+              {orderList?.kind === 'return' ? 'Return' : 'Pending COD'} — {orderList?.name}
               {orderList?.idStaff && <span className="font-mono text-sm text-muted-foreground">({orderList.idStaff})</span>}
             </DialogTitle>
           </DialogHeader>
@@ -1499,7 +1487,7 @@ const AccountSalary: React.FC = () => {
                 <tfoot>
                   <tr className="border-t-2 border-border bg-muted/40 font-semibold">
                     <td className="p-2.5" colSpan={orderList?.idStaff ? 4 : 5}>TOTAL ({orderListRows.length} order)</td>
-                    <td className={`p-2.5 text-right tabular-nums whitespace-nowrap ${orderList?.kind === 'return' ? 'text-red-600 dark:text-red-400' : orderList?.kind === 'remit' ? 'text-sky-600 dark:text-sky-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                    <td className={`p-2.5 text-right tabular-nums whitespace-nowrap ${orderList?.kind === 'return' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}>
                       {fmtRM(orderListRows.reduce((s: number, o: any) => s + (Number(o.total_sale) || 0), 0))}
                     </td>
                     <td colSpan={2}></td>
