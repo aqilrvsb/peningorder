@@ -383,6 +383,15 @@ const AccountSalary: React.FC = () => {
     },
   });
 
+  // Bundle id → name, for the Produk column of the Return / Pending COD order list.
+  const { data: bundleNames = new Map<string, string>() } = useQuery({
+    queryKey: ['salary-bundle-names'],
+    queryFn: async () => {
+      const data = await fetchAllRows(() => (supabase as any).from('logistic_bundles').select('id, name'));
+      return new Map<string, string>((data || []).map((b: any) => [b.id, b.name || '']));
+    },
+  });
+
   // Bundles with their own Profit Sharing % (Logistic → Bundle, optional). No column yet → none.
   const { data: psBundles = new Map<string, { pct: number; sku: string }>() } = useQuery({
     queryKey: ['salary-ps-bundles'],
@@ -1458,6 +1467,7 @@ const AccountSalary: React.FC = () => {
                     <th className="p-2.5 text-left">Tarikh</th>
                     {!orderList?.idStaff ? <th className="p-2.5 text-left">Staff</th> : null}
                     <th className="p-2.5 text-left">Nama</th>
+                    <th className="p-2.5 text-left">Produk</th>
                     <th className="p-2.5 text-left">Tracking</th>
                     <th className="p-2.5 text-right">Jualan</th>
                     <th className="p-2.5 text-left">Delivery Status</th>
@@ -1471,6 +1481,7 @@ const AccountSalary: React.FC = () => {
                       <td className="p-2.5 whitespace-nowrap">{o.date_order ? formatDMY(o.date_order) : '—'}</td>
                       {!orderList?.idStaff ? <td className="p-2.5 font-mono whitespace-nowrap">{o.marketer_id_staff}</td> : null}
                       <td className="p-2.5 min-w-[8rem]">{o.name_customer || '—'}</td>
+                      <td className="p-2.5 min-w-[9rem]">{(o.bundle_id && bundleNames.get(o.bundle_id)) || '—'}</td>
                       <td className="p-2.5 font-mono whitespace-nowrap">{o.tracking_number || '—'}</td>
                       <td className="p-2.5 text-right tabular-nums whitespace-nowrap font-medium">{fmtRM(Number(o.total_sale) || 0)}</td>
                       <td className="p-2.5 whitespace-nowrap">
@@ -1486,7 +1497,7 @@ const AccountSalary: React.FC = () => {
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-border bg-muted/40 font-semibold">
-                    <td className="p-2.5" colSpan={orderList?.idStaff ? 4 : 5}>TOTAL ({orderListRows.length} order)</td>
+                    <td className="p-2.5" colSpan={orderList?.idStaff ? 5 : 6}>TOTAL ({orderListRows.length} order)</td>
                     <td className={`p-2.5 text-right tabular-nums whitespace-nowrap ${orderList?.kind === 'return' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}>
                       {fmtRM(orderListRows.reduce((s: number, o: any) => s + (Number(o.total_sale) || 0), 0))}
                     </td>
