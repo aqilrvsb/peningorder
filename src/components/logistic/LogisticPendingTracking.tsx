@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import { NEW_PROBLEM_QUERY_KEY } from "@/hooks/useNewProblemCount";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -40,7 +41,11 @@ import { OrderTracking, Box2Status } from '@/components/common/TwoBox';
 const PAGE_SIZE_OPTIONS = [10, 50, 100];
 
 // Problematic = Shipped order whose live parcel status hints a delivery problem.
+// Same word list as the DB trigger stamp_problem_at() (sets problem_at) — keep them in sync.
 const PROBLEM_RE = /problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return/i;
+// problem_at / mark_problems_seen() are newer than the generated DB types.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const db = supabase as any;
 // Courier name from the kurier field ("JNT COD" -> "JNT").
 const ptBaseCourier = (kurier?: string): string => {
   const k = (kurier || "").toLowerCase();
@@ -145,9 +150,50 @@ const LogisticPendingTracking = () => {
     },
   });
 
+  // Problem-parcel alert (owner 2026-12-04): parcels that turned problematic since this user's last
+  // visit blink for this visit. mark_problems_seen() returns the previous visit time and records now
+  // (ref guard: StrictMode runs effects twice in dev — a 2nd call would return "now", nothing would blink).
+  // undefined = not known yet / feature not set up → nothing blinks.
+  const [visitSeenAt, setVisitSeenAt] = useState<string | null | undefined>(undefined);
+  const markedRef = useRef(false);
+  useEffect(() => {
+    if (markedRef.current || !profile?.id) return;
+    markedRef.current = true;
+    (async () => {
+      const { data, error } = await db.rpc("mark_problems_seen");
+      if (error) return;
+      setVisitSeenAt((data as string | null) ?? null);
+      queryClient.invalidateQueries({ queryKey: [NEW_PROBLEM_QUERY_KEY] });
+    })();
+  }, [profile?.id, queryClient]);
+  const isNewProblem = (o: { problem_at?: string | null; delivery_status?: string | null }) =>
+    visitSeenAt !== undefined && !!o.problem_at && o.delivery_status === "Shipped" &&
+    (visitSeenAt === null || new Date(o.problem_at) > new Date(visitSeenAt));
+
+  // New problems dated outside the picked range still show (else opening the tab would mark them
+  // seen unseen) — fetched separately and merged in.
+  const { data: newProblemOrders = [] } = useQuery({
+    queryKey: ["pending-tracking-new-problems", visitSeenAt, isMarketer ? ownIdStaff : ""],
+    enabled: visitSeenAt !== undefined,
+    queryFn: async () => {
+      let q = db
+        .from("customer_purchases")
+        .select(`*, bundle:logistic_bundles(name, sku, skip_courier)`)
+        .eq("delivery_status", "Shipped")
+        .not("problem_at", "is", null);
+      if (visitSeenAt) q = q.gt("problem_at", visitSeenAt);
+      if (isMarketer) q = q.eq("marketer_id_staff", ownIdStaff);
+      const { data, error } = await q;
+      if (error) throw error;
+      return data || [];
+    },
+  });
+  const inRangeIds = new Set(orders.map((o) => o.id));
+  const allOrders = [...orders, ...newProblemOrders.filter((o) => !inRangeIds.has(o.id))];
+
   // Filter orders
   const effectiveFilter = isMarketer ? ownIdStaff : teamFilter;
-  const filteredOrders = orders.filter((order: any) => {
+  const filteredOrders = allOrders.filter((order: any) => {
     if (effectiveFilter && (order.marketer_id_staff || '') !== effectiveFilter) return false;
     // Exclude Self Pickup — self-collect has no courier tracking to await.
     if ((order.kurier || '').toUpperCase().includes('PICKUP')) return false;
@@ -182,6 +228,9 @@ const LogisticPendingTracking = () => {
     return true;
   });
 
+  // New problem parcels first (stable sort keeps the date order within each part).
+  filteredOrders.sort((a, b) => Number(isNewProblem(b)) - Number(isNewProblem(a)));
+
   // Pagination
   const totalPages = Math.ceil(filteredOrders.length / pageSize);
   const paginatedOrders = filteredOrders.slice(
@@ -201,6 +250,7 @@ const LogisticPendingTracking = () => {
     cash: filteredOrders.filter((o: any) => !isCod(o)).length,
     totalSales: filteredOrders.reduce((sum: number, o: any) => sum + (Number(o.total_sale) || 0), 0),
     problematic: filteredOrders.filter(isProblematic).length,
+    newProblems: filteredOrders.filter(isNewProblem).length,
   };
 
   // Per-courier breakdown: Shipped / COD / Cash / Problematic.
@@ -378,7 +428,14 @@ const LogisticPendingTracking = () => {
           icon={AlertTriangle}
           tone={counts.problematic > 0 ? "red" : "slate"}
           label="Total Problematic"
-          value={<span className={counts.problematic > 0 ? "text-red-600 dark:text-red-400" : ""}>{counts.problematic}</span>}
+          value={
+            <span className={counts.problematic > 0 ? "text-red-600 dark:text-red-400" : ""}>
+              {counts.problematic}
+              {counts.newProblems > 0 && (
+                <span className="ml-2 align-middle text-xs font-bold motion-safe:animate-pulse">({counts.newProblems} baru)</span>
+              )}
+            </span>
+          }
           active={problematicOnly}
           onClick={() => { setProblematicOnly(!problematicOnly); handleFilterChange(); }}
           className={problematicOnly ? "bg-red-50/60 dark:bg-red-950/20" : counts.problematic > 0 ? "border-red-300 bg-red-50/60 dark:border-red-500/40 dark:bg-red-950/20" : ""}
@@ -541,7 +598,7 @@ const LogisticPendingTracking = () => {
                             isProblematic(order)
                               ? "bg-red-50 dark:bg-red-950/30 border-l-4 border-l-red-500"
                               : ""
-                          }`}
+                          } ${isNewProblem(order) ? "motion-safe:animate-problem-blink" : ""}`}
                         >
                           <td className="p-2">
                             <Checkbox
@@ -606,6 +663,9 @@ const LogisticPendingTracking = () => {
                             ) : "-"}
                           </td>
                           <td className="p-2">
+                            {isNewProblem(order) && (
+                              <span className="mr-1 inline-block rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">BARU</span>
+                            )}
                             {isProblematic(order) ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300">
                                 <AlertTriangle className="w-3 h-3" />

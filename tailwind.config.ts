@@ -133,12 +133,18 @@ export default {
         shimmer: {
           "100%": { transform: "translateX(100%)" },
         },
+        // Pending Tracking: a parcel that newly turned problematic (owner 2026-12-04).
+        "problem-blink": {
+          "0%, 100%": { backgroundColor: "hsl(var(--destructive) / 0.28)" },
+          "50%": { backgroundColor: "hsl(var(--destructive) / 0.04)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
         "fade-zoom": "fade-zoom 0.25s ease-out",
         shimmer: "shimmer 1.6s infinite",
+        "problem-blink": "problem-blink 1.2s ease-in-out infinite",
       },
     },
   },

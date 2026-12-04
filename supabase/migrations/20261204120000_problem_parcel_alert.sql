@@ -11,12 +11,17 @@ create index if not exists customer_purchases_problem_at_idx
   on public.customer_purchases (problem_at) where problem_at is not null;
 
 -- Same word list as PROBLEM_RE in LogisticPendingTracking.tsx / LogisticSummary.tsx / AccountSalary.tsx.
+-- A changed status that is a problem → stamp now; a changed status that is NOT a problem (e.g. back to
+-- "On Delivery") → clear, so only parcels that are problematic right now count as new.
 create or replace function public.stamp_problem_at() returns trigger
 language plpgsql as $$
 begin
-  if new.seos is distinct from old.seos
-     and coalesce(new.seos, '') ~* 'problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return' then
-    new.problem_at := now();
+  if new.seos is distinct from old.seos then
+    if coalesce(new.seos, '') ~* 'problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return' then
+      new.problem_at := now();
+    else
+      new.problem_at := null;
+    end if;
   end if;
   return new;
 end $$;
