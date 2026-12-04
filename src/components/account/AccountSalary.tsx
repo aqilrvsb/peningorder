@@ -737,7 +737,10 @@ const AccountSalary: React.FC = () => {
     const productCol: Col = { key: 'product', label: 'Cost Product', align: 'right', cell: (r) => fmtRM(r.costProduct), total: fmtRM(totals.costProduct) };
     // Postage = the PNL part + every bundle-% group's postage (deducted from that group's commission),
     // so staff see the full postage taken off them (owner 2026-12-04).
+    // The PNL part counts only when PNL Config deducts postage (akhirulnaim turned it off for
+    // Gluvera/Veroniq 2026-12-04 — product cost only), the bundle-% postage always.
     const bundlePost = (r: SalaryRow) => (r.extras || []).reduce((s, e) => s + (e.postage || 0), 0);
+    const pnlPost = (v: number) => (config.deduct_postage ? v : 0);
     const postSplit = (pnl: number, perRule: number[]) => (perRule.some((v) => v > 0)
       ? <span className="block text-[11px] font-normal text-muted-foreground">{[
           ...productRules.map((rule, i) => (perRule[i] > 0 ? `${rule.label} ${fmtRM(perRule[i])}` : '')),
@@ -746,8 +749,8 @@ const AccountSalary: React.FC = () => {
       : null);
     const postageCol: Col = {
       key: 'postage', label: 'Postage', align: 'right',
-      cell: (r) => <span>{fmtRM(r.postage + bundlePost(r))}{postSplit(r.postage, productRules.map((_, i) => r.extras?.[i]?.postage || 0))}</span>,
-      total: <span>{fmtRM(totals.postage + totals.extrasPostage.reduce((s, v) => s + v, 0))}{postSplit(totals.postage, totals.extrasPostage)}</span>,
+      cell: (r) => <span>{fmtRM(pnlPost(r.postage) + bundlePost(r))}{postSplit(pnlPost(r.postage), productRules.map((_, i) => r.extras?.[i]?.postage || 0))}</span>,
+      total: <span>{fmtRM(pnlPost(totals.postage) + totals.extrasPostage.reduce((s, v) => s + v, 0))}{postSplit(pnlPost(totals.postage), totals.extrasPostage)}</span>,
     };
     const grossCol: Col = { key: 'gross', label: 'Gross Profit', align: 'right', headClass: 'text-blue-600 dark:text-blue-400', cell: (r) => <span className="text-blue-600 dark:text-blue-400">{fmtRM(r.base)}</span>, total: <span className="text-blue-600 dark:text-blue-400">{fmtRM(totals.base)}</span> };
     const roasCol: Col = { key: 'roas', label: 'ROAS', align: 'right', headClass: 'text-amber-600 dark:text-amber-400', cell: (r) => <span className="text-amber-600 dark:text-amber-400">{r.roas.toFixed(2)}x</span> };
@@ -791,7 +794,7 @@ const AccountSalary: React.FC = () => {
     if (isProfitSharing) {
       if (config.deduct_spend) cols.push(spendCol);
       if (config.deduct_product) cols.push(productCol);
-      if (config.deduct_postage) cols.push(postageCol);
+      if (config.deduct_postage || productRules.length) cols.push(postageCol);
       cols.push(grossCol);
     }
     if (isRoas) cols.push(roasCol);
@@ -867,7 +870,7 @@ const AccountSalary: React.FC = () => {
         else if (c.key === 'return') row['Return'] = r.returnSales.toFixed(2);
         else if (c.key === 'spend') row['Spend'] = r.spend.toFixed(2);
         else if (c.key === 'product') row['Cost Product'] = r.costProduct.toFixed(2);
-        else if (c.key === 'postage') row['Postage'] = (r.postage + (r.extras || []).reduce((s, e) => s + (e.postage || 0), 0)).toFixed(2);
+        else if (c.key === 'postage') row['Postage'] = ((config?.deduct_postage ? r.postage : 0) + (r.extras || []).reduce((s, e) => s + (e.postage || 0), 0)).toFixed(2);
         else if (c.key === 'gross') row['Gross Profit'] = r.base.toFixed(2);
         else if (c.key === 'roas') row['ROAS'] = r.roas.toFixed(2);
         else if (c.key === 'pct') row['Comm %'] = r.commissionPercent;
