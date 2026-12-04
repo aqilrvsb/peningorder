@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { NEW_PROBLEM_QUERY_KEY } from "@/hooks/useNewProblemCount";
+import { getImpersonation } from "@/lib/impersonation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -127,7 +128,7 @@ const LogisticPendingTracking = () => {
   // Fetch pending tracking orders (Shipped + SEO not successful) - includes both COD and CASH
   // All platforms now use NinjaVan (including Tiktok)
   // Filter by date_order (not date_processed)
-  const { data: orders = [], isLoading, refetch } = useQuery({
+  const { data: orders = [], isLoading } = useQuery({
     queryKey: ["logistic-pending-tracking", startDate, endDate],
     queryFn: async () => {
       // Use fetchAllRows to bypass the 1000-row limit
@@ -154,12 +155,18 @@ const LogisticPendingTracking = () => {
   // visit blink for this visit. mark_problems_seen() returns the previous visit time and records now
   // (ref guard: StrictMode runs effects twice in dev — a 2nd call would return "now", nothing would blink).
   // undefined = not known yet / feature not set up → nothing blinks.
+  // Admin "login as" a client: read the client's last visit but don't mark it — the client hasn't seen them.
   const [visitSeenAt, setVisitSeenAt] = useState<string | null | undefined>(undefined);
   const markedRef = useRef(false);
   useEffect(() => {
     if (markedRef.current || !profile?.id) return;
     markedRef.current = true;
     (async () => {
+      if (getImpersonation()) {
+        const { data, error } = await db.from("profiles").select("problem_seen_at").eq("id", profile.id).maybeSingle();
+        if (!error) setVisitSeenAt(data?.problem_seen_at ?? null);
+        return;
+      }
       const { data, error } = await db.rpc("mark_problems_seen");
       if (error) return;
       setVisitSeenAt((data as string | null) ?? null);
@@ -171,22 +178,23 @@ const LogisticPendingTracking = () => {
     (visitSeenAt === null || new Date(o.problem_at) > new Date(visitSeenAt));
 
   // New problems dated outside the picked range still show (else opening the tab would mark them
-  // seen unseen) — fetched separately and merged in.
+  // seen unseen) — fetched separately and merged in. Key shares the "logistic-pending-tracking" prefix
+  // so Success/Return/Sync invalidations refresh it too (else a stale "Shipped" copy stays in the list).
   const { data: newProblemOrders = [] } = useQuery({
-    queryKey: ["pending-tracking-new-problems", visitSeenAt, isMarketer ? ownIdStaff : ""],
+    queryKey: ["logistic-pending-tracking", "new-problems", visitSeenAt, isMarketer ? ownIdStaff : ""],
     enabled: visitSeenAt !== undefined,
-    queryFn: async () => {
-      let q = db
-        .from("customer_purchases")
-        .select(`*, bundle:logistic_bundles(name, sku, skip_courier)`)
-        .eq("delivery_status", "Shipped")
-        .not("problem_at", "is", null);
-      if (visitSeenAt) q = q.gt("problem_at", visitSeenAt);
-      if (isMarketer) q = q.eq("marketer_id_staff", ownIdStaff);
-      const { data, error } = await q;
-      if (error) throw error;
-      return data || [];
-    },
+    queryFn: async () =>
+      fetchAllRows(() => {
+        let q = db
+          .from("customer_purchases")
+          .select(`*, bundle:logistic_bundles(name, sku, skip_courier)`)
+          .eq("delivery_status", "Shipped")
+          .not("problem_at", "is", null)
+          .order("problem_at", { ascending: false });
+        if (visitSeenAt) q = q.gt("problem_at", visitSeenAt);
+        if (isMarketer) q = q.eq("marketer_id_staff", ownIdStaff);
+        return q;
+      }),
   });
   const inRangeIds = new Set(orders.map((o) => o.id));
   const allOrders = [...orders, ...newProblemOrders.filter((o) => !inRangeIds.has(o.id))];
@@ -363,7 +371,8 @@ const LogisticPendingTracking = () => {
   const handleSync = async () => {
     setIsSyncing(true);
     try {
-      await refetch();
+      // Prefix → the date-range list AND the merged new-problem list reload together.
+      await queryClient.invalidateQueries({ queryKey: ["logistic-pending-tracking"] });
       toast.success("Synced");
     } finally {
       setIsSyncing(false);

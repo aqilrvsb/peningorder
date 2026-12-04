@@ -18,9 +18,15 @@ const db = supabase as any;
 export function useNewProblemCount(): number {
   const { profile } = useAuth();
   const role = profile?.role;
+  // Only users who can actually open Pending Tracking (else the alert could never be cleared):
+  // not superadmin / HR, not logistic staff whose tab the client hid, not a frozen (expired/inactive) client.
+  const tabHidden = role === 'logistic' && (profile?.hiddenTabs || []).includes('pending-tracking');
+  const isOwner = role !== 'marketer' && role !== 'logistic' && role !== 'hr' && role !== 'superadmin';
+  const planExp = profile?.planExpiresAt ? new Date(profile.planExpiresAt).getTime() : null;
+  const frozen = isOwner && (profile?.isActive === false || (planExp !== null && planExp < Date.now()));
   const { data } = useQuery({
     queryKey: [NEW_PROBLEM_QUERY_KEY, profile?.id],
-    enabled: !!profile?.id && role !== 'superadmin' && role !== 'hr',
+    enabled: !!profile?.id && role !== 'superadmin' && role !== 'hr' && !tabHidden && !frozen,
     refetchInterval: 300_000,
     refetchOnWindowFocus: true,
     queryFn: async () => {

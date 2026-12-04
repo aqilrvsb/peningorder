@@ -10,18 +10,15 @@ alter table public.profiles add column if not exists problem_seen_at timestamptz
 create index if not exists customer_purchases_problem_at_idx
   on public.customer_purchases (problem_at) where problem_at is not null;
 
--- Same word list as PROBLEM_RE in LogisticPendingTracking.tsx / LogisticSummary.tsx / AccountSalary.tsx.
--- A changed status that is a problem → stamp now; a changed status that is NOT a problem (e.g. back to
--- "On Delivery") → clear, so only parcels that are problematic right now count as new.
+-- Same word list as PROBLEM_RE in LogisticPendingTracking.tsx / LogisticSummary.tsx / AccountSalary.tsx
+-- and jnt-track-sync. A status change to a problem text → stamp now. A later normal status (e.g.
+-- "On Delivery" again) keeps the stamp: the marketer must still learn about the failed attempt.
 create or replace function public.stamp_problem_at() returns trigger
 language plpgsql as $$
 begin
-  if new.seos is distinct from old.seos then
-    if coalesce(new.seos, '') ~* 'problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return' then
-      new.problem_at := now();
-    else
-      new.problem_at := null;
-    end if;
+  if new.seos is distinct from old.seos
+     and coalesce(new.seos, '') ~* 'problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return' then
+    new.problem_at := now();
   end if;
   return new;
 end $$;
@@ -42,7 +39,8 @@ $$;
 revoke all on function public.mark_problems_seen() from public, anon;
 grant execute on function public.mark_problems_seen() to authenticated;
 
--- Launch: the parcels that are problematic right now blink once for everyone.
+-- Launch: the parcels that are problematic right now blink once for everyone (safe to re-run).
 update public.customer_purchases set problem_at = now()
-where delivery_status = 'Shipped'
+where problem_at is null
+  and delivery_status = 'Shipped'
   and coalesce(seos, '') ~* 'problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return';
