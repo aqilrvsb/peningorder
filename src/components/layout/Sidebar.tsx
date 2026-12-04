@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { usePospadaEnabled } from '@/hooks/usePospadaEnabled';
 import { useCourierProvider } from '@/hooks/useCourierProvider';
 import { useTeam } from '@/hooks/useTeam';
+import { useNewProblemCount, PENDING_TRACKING_PATH } from '@/hooks/useNewProblemCount';
 import { supabase } from '@/integrations/supabase/client';
 import {
   LayoutDashboard,
@@ -162,12 +163,24 @@ const footerLink = (active: boolean, collapsed: boolean) => collapsed
       active ? 'bg-card text-foreground shadow-sm ring-1 ring-border/70 [&_svg]:text-primary' : 'text-muted-foreground hover:bg-card/70 hover:text-foreground',
     );
 
+// Red blinking count of newly problematic parcels (see useNewProblemCount).
+const ProblemBadge: React.FC<{ n: number }> = ({ n }) => (
+  <span
+    className="ml-auto min-w-[1.25rem] rounded-full bg-red-500 px-1.5 text-center text-[11px] font-bold leading-5 text-white motion-safe:animate-pulse"
+    title={`${n} parcel bermasalah baru`}
+  >
+    {n > 99 ? '99+' : n}
+  </span>
+);
+
 const Sidebar: React.FC<{ mobileOpen?: boolean; onClose?: () => void }> = ({ mobileOpen = false, onClose }) => {
   const { profile, signOut } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const [collapsed, setCollapsed] = useState(false);
+  // Parcels that newly turned problematic since this user last opened Pending Tracking (owner 2026-12-04).
+  const newProblems = useNewProblemCount();
 
   // The platform owner (superadmin) is a reporting/settings role only — never
   // the client order-entry menus. Clients get the Marketer/Management groups.
@@ -364,6 +377,8 @@ const Sidebar: React.FC<{ mobileOpen?: boolean; onClose?: () => void }> = ({ mob
         {/* Role groups (clients only) */}
         {roleGroups.map((group) => {
           const isExpanded = expandedGroups.has(group.key);
+          // Pending Tracking hidden (collapsed group / icon-only sidebar) → the alert shows on the group.
+          const groupAlert = newProblems > 0 && (collapsed || !isExpanded) && group.items.some((i) => i.path === PENDING_TRACKING_PATH);
           return (
             <div key={group.key} className="pt-1">
               <button
@@ -375,10 +390,16 @@ const Sidebar: React.FC<{ mobileOpen?: boolean; onClose?: () => void }> = ({ mob
                   collapsed && 'justify-center px-2'
                 )}
               >
-                {group.icon}
+                {collapsed ? (
+                  <span className="relative">
+                    {group.icon}
+                    {groupAlert && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-red-500 motion-safe:animate-pulse" />}
+                  </span>
+                ) : group.icon}
                 {!collapsed && (
                   <>
                     <span className="font-medium flex-1 text-left">{group.label}</span>
+                    {groupAlert && <ProblemBadge n={newProblems} />}
                     <ChevronDown className={cn('w-4 h-4 text-muted-foreground transition-transform duration-200', !isExpanded && '-rotate-90')} />
                   </>
                 )}
@@ -395,6 +416,7 @@ const Sidebar: React.FC<{ mobileOpen?: boolean; onClose?: () => void }> = ({ mob
                     >
                       {item.icon}
                       <span className="text-sm">{item.label}</span>
+                      {item.path === PENDING_TRACKING_PATH && newProblems > 0 && <ProblemBadge n={newProblems} />}
                     </Link>
                   ))}
                 </div>

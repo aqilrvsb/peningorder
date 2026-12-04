@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Outlet, Navigate, useLocation } from 'react-router-dom';
+import { useNewProblemCount } from '@/hooks/useNewProblemCount';
 import { Menu, UserCheck, LogOut } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { getImpersonation, stopImpersonation } from '@/lib/impersonation';
@@ -35,6 +36,8 @@ const DashboardLayout: React.FC = () => {
   const { isAuthenticated, isLoading } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { pathname } = useLocation();
+  // Red dot on the phone menu button while new problem parcels wait in Pending Tracking.
+  const newProblems = useNewProblemCount();
 
   if (isLoading) {
     return (
@@ -70,10 +73,11 @@ const DashboardLayout: React.FC = () => {
         <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border/70 bg-background/85 px-4 backdrop-blur-md md:hidden">
           <button
             onClick={() => setMobileOpen(true)}
-            className="-ml-2 rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            aria-label="Open menu"
+            className="relative -ml-2 rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            aria-label={newProblems > 0 ? `Open menu — ${newProblems} parcel bermasalah baru` : 'Open menu'}
           >
             <Menu className="h-5 w-5" />
+            {newProblems > 0 && <span className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-red-500 motion-safe:animate-pulse" />}
           </button>
           <span className="text-lg font-bold tracking-tight text-primary">pening<span className="text-foreground">order</span></span>
         </header>

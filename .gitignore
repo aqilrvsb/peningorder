@@ -36,3 +36,6 @@ peningorder-*.jpeg
 
 # Claude Code conversation history copy (private: customer data, keys). Never commit — public repo.
 .claude-history/
+
+# superpowers plan workspaces (scratch)
+.superpowers/
