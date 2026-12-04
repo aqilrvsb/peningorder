@@ -158,6 +158,14 @@ const NETT_TAX_HQ: Record<string, { pct: number; sku?: RegExp }[]> = {
   ],
 };
 
+// Fixed monthly allowance the brand HQ pays a staff member directly (not the owner). Shown as a small
+// "+ Elaun" line under that staff's Commission, NOT added to the commission figure or totals.
+// Keyed by idstaff (the tenant prefix makes it unique). × the calendar months the From/To range covers.
+// akhirulnaim: Badrul gets RM1,000 a month from HQ (owner 2026-12-04).
+const STAFF_ALLOWANCE: Record<string, { amount: number; label: string }> = {
+  'PO-NL237-8': { amount: 1000, label: 'Elaun HQ' }, // Badrul
+};
+
 const AccountSalary: React.FC = () => {
   const { members, nameByIdstaff, invoiceByIdstaff } = useTeam();
   const { profile } = useAuth();
@@ -690,8 +698,17 @@ const AccountSalary: React.FC = () => {
   const pctOf = (comm: number, basis: number) => (basis > 0 ? `${((comm / basis) * 100).toFixed(1)}%` : '—');
   const totalBasis = basisIsCollection ? totals.collection : totals.nettSales;
 
+  // HQ allowance (STAFF_ALLOWANCE) for the calendar months the applied From/To range covers (a full month = 1).
+  const allowanceMonths = useMemo(() => {
+    const [sy, sm] = startDate.split('-').map(Number);
+    const [ey, em] = endDate.split('-').map(Number);
+    return Math.max(1, (ey - sy) * 12 + (em - sm) + 1);
+  }, [startDate, endDate]);
+  const allowanceOf = (idStaff: string) => (STAFF_ALLOWANCE[idStaff]?.amount || 0) * allowanceMonths;
+  const allowanceTotal = salaryRows.reduce((s, r) => s + allowanceOf(r.idStaff), 0);
+
   // Build the columns shown, driven entirely by the PNL config.
-  type Col = { key: string; label: string; align: 'left' | 'right'; headClass?: string; cell: (r: SalaryRow) => React.ReactNode; total?: React.ReactNode };
+  type Col ={ key: string; label: string; align: 'left' | 'right'; headClass?: string; cell: (r: SalaryRow) => React.ReactNode; total?: React.ReactNode };
   const columns: Col[] = useMemo(() => {
     if (!config) return [];
     const cols: Col[] = [
@@ -757,7 +774,15 @@ const AccountSalary: React.FC = () => {
     const pctCol: Col = { key: 'pct', label: 'Comm %', align: 'right', cell: (r) => `${r.commissionPercent}%` };
     // Collection basis: the same commission on Nett Sales, shown next to it (owner 2026-10-25).
     const commNettCol: Col = { key: 'commnett', label: 'Commission Nett Sales', align: 'right', headClass: 'text-purple-600 dark:text-purple-400 font-semibold', cell: (r) => <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(r.commissionNett ?? 0)}</span>, total: <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(totals.commissionNett)}</span> };
-    const commissionCol: Col = { key: 'commission', label: showNettComm ? 'Commission Collection' : 'Commission', align: 'right', headClass: 'text-primary font-semibold', cell: (r) => <span className="font-bold text-primary">{fmtRM(r.commission)}</span>, total: <span className="font-bold text-primary">{fmtRM(totals.commission)}</span> };
+    // Small "+ Elaun HQ RM1,000" under the commission of staff with an HQ allowance (owner 2026-12-04).
+    const allowLine = (amount: number, label: string) => (amount > 0
+      ? <span className="block text-[11px] font-normal text-muted-foreground">+ {label} {fmtRM(amount)}</span>
+      : null);
+    const commissionCol: Col = {
+      key: 'commission', label: showNettComm ? 'Commission Collection' : 'Commission', align: 'right', headClass: 'text-primary font-semibold',
+      cell: (r) => <span className="font-bold text-primary">{fmtRM(r.commission)}{allowLine(allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>,
+      total: <span className="font-bold text-primary">{fmtRM(totals.commission)}{allowLine(allowanceTotal, 'Elaun HQ')}</span>,
+    };
     // Effective commission cost (payout ÷ the revenue basis) — the CEO's "how expensive" lens.
     const komPctCol: Col = { key: 'kompct', label: 'Komisyen %', align: 'right', headClass: 'text-muted-foreground', cell: (r) => pctOf(r.commission, basisIsCollection ? r.collection : r.nettSales), total: pctOf(totals.commission, totalBasis) };
     // Bundles with their own Profit Sharing % (e.g. Ajwa 30% × Collection − Postage) — one column per %.
@@ -814,7 +839,8 @@ const AccountSalary: React.FC = () => {
     // Profit sharing: no "Baki Profit" column (owner hid it 2026-10-24).
     if (!isProfitSharing) cols.push(komPctCol);
     return cols;
-  }, [config, totals, totalBasis, isKomisyenOrder, isProfitSharing, isRoas, basisIsCollection, productRules, showNettComm, withPospada]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- allowanceOf only reads allowanceMonths
+  }, [config, totals, totalBasis, isKomisyenOrder, isProfitSharing, isRoas, basisIsCollection, productRules, showNettComm, withPospada, allowanceMonths, allowanceTotal]);
 
   // Summary cards, also config-driven.
   const cards = useMemo(() => {
