@@ -1,6 +1,9 @@
 # AJWA key-in + AL KAUSSAR sheet automation — design
 
 Date: 2026-12-06 · Size: project · Status: approved by owner 2026-12-06 (CASH: key in directly, no receipt check)
+· **Built 2026-12-06:** `kaussar-sheet-sync` LIVE (`kaussar_live=true`, cron `kaussar-sheet-sync-4h` `30 */4 * * *`);
+`ajwa-keyin` scheduled DRY (cron `ajwa-keyin-5h` `0 */5 * * *`). `ajwa_live` waits for the owner to accept a dry report;
+`notify_phone` is empty, so reports go only to `ops_automation_log` until the owner gives a number.
 Source of rules: `E:\Project\Project-SusuAjwa\kerja\PROCESS_RUNBOOK.md` (Parts A, B, C). This design turns that
 runbook into PeningOrder edge functions + pg_cron so no one has to type "process".
 
