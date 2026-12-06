@@ -182,14 +182,14 @@ serve(async (req) => {
       if (!rowNo) {
         if (!gaz) continue;
         appendRows.push(newRow(w.o, s, gaz));
-        appendWho.push({ ...w.who, K: s.K, jualan: Number(w.o.total_sale) });
+        appendWho.push({ ...w.who, K: s.K, J: s.J, jualan: Number(w.o.total_sale) });
         continue;
       }
       const p = cellPatches(rowNo, c, s);
       if (!p.length) continue;
       blocks.push(...p.map((b) => ({ ...b, trk: w.trk }))); // the proxy refuses a block whose row no longer holds trk
       out.patched.push({ ...w.who, row: rowNo });
-      if (c[10] !== s.K) out.changes.push({ ...w.who, row: rowNo, from: c[10] || "-", to: s.K });
+      if (c[10] !== s.K) out.changes.push({ ...w.who, row: rowNo, from: c[10] || "-", to: s.K, J: s.J }); // J = reason, for staff-alerts
       if (s.L === "✔ COD" && c[11] !== "✔ COD") out.remits.push({ ...w.who, row: rowNo, jualan: money(c[4]), at: s.M });
     }
 
