@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups, sheetUpdateMessage } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups, sheetUpdateMessage, sheetReady } from './logic.ts';
 import type { AddrRow } from './logic.ts';
 import fs from 'node:fs';
 // Production passes the postcode table (my_postcodes = this public dataset).
@@ -243,24 +243,30 @@ test('remitGroups: one line per remit batch', () => {
   assert.deepEqual(remitGroups([{ at: '05/12/2026 14:43', jualan: 299 }, { at: '05/12/2026 14:43', jualan: 150 }]), [{ at: '05/12/2026 14:43', n: 2, total: 449 }]);
 });
 
-// Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): only the rows actually written to the sheet.
-test('sheetUpdateMessage: one line per written row, by row number; nothing when no cell was written', () => {
-  const m = sheetUpdateMessage(
-    [{ row: 120, sale: 'ON-9', nama: 'BARU UJIAN', K: 'Menunggu pickup' }],
-    [
-      { row: 80, sale: 'ON-5', nama: 'SITI UJIAN', from: 'Dalam perjalanan', K: 'Sampai', remit: '' },
-      { row: 40, sale: 'ON-2', nama: 'ALI UJIAN', from: 'Dalam perjalanan', K: 'Sampai', remit: '06/12/2026 10:00' },
-      { row: 60, sale: 'ON-3', nama: 'ABU UJIAN', from: 'Sampai', K: 'Sampai', remit: '06/12/2026 10:00' },
-      { row: 70, sale: 'ON-4', nama: 'AMI UJIAN', from: 'Gagal hantar', K: 'Gagal hantar', remit: '' },
-    ],
-  );
+// Owner's WhatsApp per run (2026-12-06, owner: "bila masuk new order update dekat sheet... saya xnk recent perubahan tu"):
+// only the NEW rows added this run; status changes / remits are not sent.
+test('sheetUpdateMessage: new rows only, by row number; nothing when no row was added', () => {
+  const m = sheetUpdateMessage([
+    { row: 121, sale: 'ON-9', nama: 'BARU UJIAN', K: 'Menunggu pickup' },
+    { row: 120, sale: 'ON-8', nama: 'AMI UJIAN', K: 'Dalam perjalanan' },
+  ]);
   assert.equal(m, [
-    '📄 AL KAUSSAR sheet dikemas kini (5 baris)',
-    'Baris 40 ON-2 ALI UJIAN — Dalam perjalanan → Sampai · ✔ COD 06/12/2026 10:00',
-    'Baris 60 ON-3 ABU UJIAN — ✔ COD 06/12/2026 10:00',
-    'Baris 70 ON-4 AMI UJIAN — dikemas kini (Gagal hantar)',
-    'Baris 80 ON-5 SITI UJIAN — Dalam perjalanan → Sampai',
-    'Baris 120 ON-9 BARU UJIAN — baru ditambah (Menunggu pickup)',
+    '📄 AL KAUSSAR sheet dikemas kini (2 baris)',
+    'Baris 120 ON-8 AMI UJIAN — baru ditambah (Dalam perjalanan)',
+    'Baris 121 ON-9 BARU UJIAN — baru ditambah (Menunggu pickup)',
   ].join('\n'));
-  assert.equal(sheetUpdateMessage([], []), null);
+  assert.equal(sheetUpdateMessage([]), null);
+  assert.equal(sheetUpdateMessage.length, 1, 'status changes are not an input any more');
+});
+
+// Owner 2026-12-06: "untuk kausar semua trigger berlaku selepas di shipped manual" — no sheet row, no
+// tracking update (so no team alert) and no owner message while the order is still Pending in PeningOrder.
+test('sheetReady: only orders Logistic has shipped (Shipped / Success / Return) go into the sheet', () => {
+  assert.equal(sheetReady('Shipped'), true);
+  assert.equal(sheetReady('Success'), true);
+  assert.equal(sheetReady('Return'), true);
+  assert.equal(sheetReady('Pending'), false, 'tracking booked at key-in, not shipped yet');
+  assert.equal(sheetReady('Cancelled'), false);
+  assert.equal(sheetReady('Rejected'), false);
+  assert.equal(sheetReady(null), false);
 });

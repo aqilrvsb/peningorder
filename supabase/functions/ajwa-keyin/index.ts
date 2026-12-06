@@ -6,9 +6,8 @@
 //   1. A5  — keyed orders without tracking: read HQ's J&T tracking from Bizapp and write it.
 //   2. A2-4 — Pending AJWA orders (no tracking, not pospada, not keyed): check, then key into
 //            Bizapp with the exact runbook combo + AWB note, then mark Shipped (A4).
-//   3. Report — saved to ops_automation_log. Owner WhatsApp (2026-12-06): the orders keyed into Bizapp
-//      (report.ts keyedMessage) and, separately, owner decisions not reported by the previous run + errors
-//      (ajwaAlert). Problem parcels go to the marketers (staff-alerts) and the daily report.
+//   3. Report — saved to ops_automation_log. Owner WhatsApp (2026-12-06): only the orders keyed into Bizapp
+//      (report.ts keyedMessage). Decisions/errors (ajwaAlert) are logged and listed in the daily report.
 // ?daily=1 (pg_cron 23:20 MYT): the full daily AJWA + AL KAUSSAR report from the DB (report.ts), no Bizapp login.
 // Never keys anything it is unsure about: unknown mix/price, dupes, bad phone/address -> held.
 // A save whose result is unclear keeps bizapp_order_id='LOCK:<run>' and is NEVER retried automatically.
@@ -350,9 +349,9 @@ serve(async (req) => {
     out.errors.push(err(e));
   }
 
-  // Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): the orders keyed into Bizapp, and separately
-  // the owner-only decisions not reported yet (changed/locked/holds incl. GANTI/flags) + errors. Problem
-  // parcels go to the marketers (staff-alerts) and the full picture to the 23:20 daily report.
+  // Owner's WhatsApp per run (2026-12-06): ONLY the orders keyed into Bizapp. The decision/error alert is
+  // built for the log but not sent (owner: "buang Mesej Perlu keputusan"); holds/locks/changes are in the
+  // 23:20 daily report, problem parcels go to the marketers (staff-alerts).
   const news = await runNews(admin, out).catch((e) => { out.errors.push(`berita: ${err(e)}`); return { held: out.held, flags: out.flags, locked: out.locked }; });
   const names = Object.fromEntries(await staffNames(admin, [...out.keyed, ...out.changed, ...news.held, ...news.locked, ...news.flags].map((x: any) => x.staff)));
   const t = mytNow();
@@ -361,7 +360,7 @@ serve(async (req) => {
   report = [keyedMsg, alert].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
   await admin.from("ops_automation_log").insert({ job: "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
-  const sent = { keyed: keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false, alert: alert ? await sendWa(admin, conf.notify_phone, alert) : false };
+  const sent = keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false;
   console.log("ajwa-keyin", JSON.stringify({ run, dry, keyed: out.keyed.length, held: out.held.length, tracking: out.tracking.length, errors: out.errors.length }));
   return json(out.errors.length && !out.keyed.length && !out.tracking.length ? 500 : 200, { ...summary, report, sent });
 });
@@ -491,6 +490,7 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
       transit: Number(ks.stats?.byK?.["Dalam perjalanan"] || 0),
       tunggu: { n: Number(ks.stats?.tunggu?.n || 0), rm: Number(ks.stats?.tunggu?.rm || 0) },
       box,
+      orphans: Array.isArray(ks.orphans) ? ks.orphans : [],
     };
   }
   const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...(d.k?.call || [])].map((x: any) => x.staff);

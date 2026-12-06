@@ -93,6 +93,17 @@ test('buildDaily: KAUSSAR part has remit batches, Tunggu remit, box and the Fina
   assert.match(r, /Kolum Finance tidak disentuh/);
 });
 
+// Susu Ajwa rule (2026-12-06): a sheet row whose order is cancelled / not in PeningOrder is never deleted
+// automatically; the owner is told (daily report) and deletes it by hand if it was never picked up.
+test('buildDaily: KAUSSAR sheet rows with no live PeningOrder order are flagged; none = no line', () => {
+  const d = base();
+  d.k = { at: '06/12 20:30', call: [], remits: [], delivered: 0, newRows: 0, transit: 0, tunggu: { n: 0, rm: 0 }, box: null,
+    orphans: ['632200000001 (baris 58)'] };
+  assert.match(buildDaily(d), /❔ \*Dalam sheet tapi tiada \/ dibatalkan dalam PeningOrder\* \(1\): 632200000001 \(baris 58\) — jika belum pickup \(B kosong\), padam baris sendiri/);
+  d.k.orphans = [];
+  assert.doesNotMatch(buildDaily(d), /Dalam sheet tapi tiada/);
+});
+
 test('buildDaily: without KAUSSAR data it says so instead of inventing numbers', () => {
   assert.match(buildDaily(base()), /AL KAUSSAR.*tiada run sheet/s);
 });

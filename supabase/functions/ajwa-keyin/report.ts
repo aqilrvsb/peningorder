@@ -50,6 +50,7 @@ export type DailyData = {
     remits: { at: string; n: number; total: number }[]; delivered: number; newRows: number; transit: number;
     tunggu: { n: number; rm: number };
     box: null | { ok: boolean; total: number; collection: number; returned: number; remaining: number; customers: number };
+    orphans?: string[]; // sheet rows whose tracking has no live (non-cancelled) order
   };
 };
 
@@ -105,6 +106,7 @@ export function buildDaily(d: DailyData): string {
       L.push(`📦 Kotak: Jualan ${rm(k.box.total)} | Collection ${rm(k.box.collection)} | Return ${rm(k.box.returned)} | Remaining ${rm(k.box.remaining)} | Customer ${k.box.customers}` +
         (k.box.ok ? ' ✅' : ' ⚠️ tak sama dengan baris'));
     }
+    if (k.orphans?.length) L.push('', `❔ *Dalam sheet tapi tiada / dibatalkan dalam PeningOrder* (${k.orphans.length}): ${k.orphans.slice(0, 10).join(', ')} — jika belum pickup (B kosong), padam baris sendiri`);
     L.push('🔒 Kolum Finance tidak disentuh.');
   }
   return L.join('\n');

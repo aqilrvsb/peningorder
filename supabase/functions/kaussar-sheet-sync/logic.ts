@@ -168,16 +168,17 @@ export function remitGroups(remits: { at: string; jualan: number }[]) {
   return [...m.values()];
 }
 
-// Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): every row actually written this run.
-// remit = remit time when column L turned "✔ COD" this run.
-export function sheetUpdateMessage(
-  appended: { row: number | string; sale: string; nama: string; K: string }[],
-  patched: { row: number; sale: string; nama: string; from: string; K: string; remit?: string }[],
-): string | null {
-  const lines = [
-    ...appended.map((a) => ({ ...a, text: `baru ditambah (${a.K})` })),
-    ...patched.map((p) => ({ ...p, text: p.from !== p.K ? `${p.from} → ${p.K}${p.remit ? ` · ✔ COD ${p.remit}` : ''}` : p.remit ? `✔ COD ${p.remit}` : `dikemas kini (${p.K})` })),
-  ].sort((a, b) => Number(a.row) - Number(b.row));
-  if (!lines.length) return null;
-  return [`📄 AL KAUSSAR sheet dikemas kini (${lines.length} baris)`, ...lines.map((l) => `Baris ${l.row} ${l.sale} ${l.nama} — ${l.text}`)].join('\n');
+// Owner's WhatsApp per run (2026-12-06, owner: "bila masuk new order update dekat sheet... saya xnk recent
+// perubahan tu"): only the NEW rows added to the sheet this run.
+export function sheetUpdateMessage(appended: { row: number | string; sale: string; nama: string; K: string }[]): string | null {
+  if (!appended.length) return null;
+  const rows = [...appended].sort((a, b) => Number(a.row) - Number(b.row));
+  return [`📄 AL KAUSSAR sheet dikemas kini (${rows.length} baris)`, ...rows.map((a) => `Baris ${a.row} ${a.sale} ${a.nama} — baru ditambah (${a.K})`)].join(NL);
+}
+const NL = String.fromCharCode(10);
+
+// Owner 2026-12-06: "untuk kausar semua trigger berlaku selepas di shipped manual". An order enters / is
+// updated in the sheet only after Logistic has shipped it (Pending with a booked tracking = not yet).
+export function sheetReady(status: string | null | undefined): boolean {
+  return status === 'Shipped' || status === 'Success' || status === 'Return';
 }
