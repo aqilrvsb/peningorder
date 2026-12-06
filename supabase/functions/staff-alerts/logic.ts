@@ -101,6 +101,16 @@ export function kaussarItems(fails: Row[], returns: Row[]): Item[] {
   return out;
 }
 
+// Number to WhatsApp a marketer: their own Profile "No. WhatsApp" (they can change it) wins; the owner-given
+// platform_secrets number is the fallback. Malaysian mobiles only: 01x… / 1x… / +60 → 60…; anything else = no number.
+const msisdn = (v: unknown) => {
+  let d = String(v ?? '').replace(/\D/g, '');
+  if (d.startsWith('0')) d = '6' + d;
+  else if (d.startsWith('1')) d = '60' + d;
+  return /^601\d{8,9}$/.test(d) ? d : '';
+};
+export const staffPhone = (profileNumber: unknown, fallback: unknown) => msisdn(profileNumber) || msisdn(fallback);
+
 // AJWA orders the robot held (latest live ajwa-keyin log). Marketer gets data fixes + dupes + Self Pickup FYI; the rest is owner-only.
 const DATA: [RegExp, string, string][] = [
   [/^No telefon tidak sah/, 'phone', 'no telefon pelanggan'],

@@ -1,7 +1,17 @@
 // Per-marketer problem alerts (Susu Ajwa rules, 2026-12-06). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, type Item } from './logic.ts';
+import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, staffPhone, type Item } from './logic.ts';
+
+test('staffPhone: the marketer\'s own Profile number wins (they can change it); owner-given number is the fallback', () => {
+  assert.equal(staffPhone('60120000009', '60110000001'), '60120000009');
+  assert.equal(staffPhone('012-000 0009', '60110000001'), '60120000009');
+  assert.equal(staffPhone('+60 11-0000 0009', ''), '601100000009');
+  assert.equal(staffPhone('', '60110000001'), '60110000001');
+  assert.equal(staffPhone(null, '0110000001'), '60110000001');
+  assert.equal(staffPhone('123', '60110000001'), '60110000001');
+  assert.equal(staffPhone('', ''), '');
+});
 
 const TODAY = '2026-12-06';
 const o = (x: Record<string, unknown>) => ({

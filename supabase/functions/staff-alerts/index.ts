@@ -1,11 +1,12 @@
 // staff-alerts: per-marketer WhatsApp alerts for problem AJWA + AL KAUSSAR orders (team akhirulnaim).
 // Cron hourly 08:50-21:50 MYT; anything found at night waits for the 08:50 run (Susu Ajwa: no sends 22:00-08:00).
 // One grouped message per marketer per run, each event once (ledger = this job's own ops_automation_log rows),
-// 2x+ failures get one morning reminder a day. Numbers: platform_secrets.ajwa_kaussar_automation.staff_phones
-// (idstaff -> 60…); sends only when .staff_alerts_live is true. ?dry=1 = build the messages, send nothing.
+// 2x+ failures get one morning reminder a day. Recipients: platform_secrets.ajwa_kaussar_automation.staff_phones
+// (idstaff -> owner-given 60… fallback); the number used is the marketer's own Profile "No. WhatsApp" when valid,
+// so they change it themselves. Sends only when .staff_alerts_live is true. ?dry=1 = build the messages, send nothing.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, type Item } from "./logic.ts";
+import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, staffPhone, type Item } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const WA_SEND = "https://dev-muse-automaton-production.up.railway.app/api/send";
@@ -26,13 +27,27 @@ serve(async (req) => {
 
   const { data: cfgRow } = await admin.from("platform_secrets").select("value").eq("key", "ajwa_kaussar_automation").maybeSingle();
   const conf: any = cfgRow?.value || {};
-  const phones: Record<string, string> = conf.staff_phones || {};
+  const given: Record<string, string> = conf.staff_phones || {}; // who gets alerts (owner's list) + fallback number
+  const phones: Record<string, string> = {};
+  const names = new Map<string, string>();
   const now = mytNow(), today = now.slice(0, 10), hour = Number(now.slice(11, 13));
   const inWindow = hour >= 8 && hour < 22;
   const dry = url.searchParams.get("dry") === "1" || conf.staff_alerts_live !== true || !inWindow;
   const out = { dry, inWindow, items: 0, noPhone: {} as Record<string, number>, sent: [] as any[], errors: [] as string[] };
 
   try {
+    // Number = the marketer's own Profile "No. WhatsApp" (they change it there), else the owner-given one.
+    const ids = Object.keys(given);
+    if (ids.length) {
+      const { data: profs, error: pErr } = await admin.from("profiles").select("idstaff,full_name,username,whatsapp_number").in("idstaff", ids);
+      if (pErr) throw pErr;
+      const prof = new Map<string, any>((profs || []).map((p: any) => [String(p.idstaff), p] as [string, any]));
+      for (const id of ids) {
+        const p = prof.get(id);
+        phones[id] = staffPhone(p?.whatsapp_number, given[id]);
+        names.set(id, String(p?.full_name || p?.username || id).split(" ")[0]);
+      }
+    }
     const rowsAll = async (q: () => any) => {
       const rows: any[] = [];
       for (let from = 0; ; from += 1000) {
@@ -96,8 +111,6 @@ serve(async (req) => {
 
     for (const x of items) if (!String(phones[x.staff] || "").trim() && !sent.has(x.key)) out.noPhone[x.staff || "-"] = (out.noPhone[x.staff || "-"] || 0) + 1;
     const per = pickNew(items, phones, sent, today, hour < 12);
-    const { data: profs } = per.size ? await admin.from("profiles").select("idstaff,full_name,username").in("idstaff", [...per.keys()]) : { data: [] };
-    const names = new Map<string, string>((profs || []).map((p: any) => [String(p.idstaff), String(p.full_name || p.username || p.idstaff).split(" ")[0]] as [string, string]));
     const when = `${now.slice(8, 10)}/${now.slice(5, 7)} ${now.slice(11, 16)}`;
     for (const [staff, list] of per) {
       const msg = staffMessage(names.get(staff) || staff, list, when);

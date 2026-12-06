@@ -856,6 +856,11 @@ const Profile: React.FC = () => {
               <p className="text-xs text-muted-foreground mt-1">
                 Contoh: 60123456789
               </p>
+              {isMarketer && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Alert WhatsApp order bermasalah (jika owner aktifkan) dihantar ke nombor ini — tukar di sini bila nombor berubah.
+                </p>
+              )}
             </div>
 
             <MissingHint
