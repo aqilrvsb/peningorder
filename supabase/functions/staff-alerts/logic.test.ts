@@ -1,7 +1,7 @@
 // Per-marketer problem alerts (Susu Ajwa rules, 2026-12-06). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, staffPhone, type Item } from './logic.ts';
+import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, type Item } from './logic.ts';
 
 test('staffPhone: the marketer\'s own Profile number wins (they can change it); owner-given number is the fallback', () => {
   assert.equal(staffPhone('60120000009', '60110000001'), '60120000009');
@@ -160,19 +160,18 @@ test('pickNew: 2x+ failure reminder once a day, mornings only, not on the day it
   assert.equal(pickNew([r], { 'S-1': '6012' }, new Map([['A|ON-2|fail|2', TODAY]]), TODAY, true).size, 0);
 });
 
-test('staffMessage: counts first, then AJWA / AL KAUSSAR / Pospada sections, numbered (owner format 2026-12-06)', () => {
-  const m = staffMessage('Khai', [
+test('staffMessages: one message per product (AJWA, then AL KAUSSAR), each with its own overdue pospada (owner 2026-12-06)', () => {
+  const msgs = staffMessages('Khai', [
     it({ red: true, sale: 'ON-2', nama: 'PELANGGAN DUA', trk: '630000000002', cod: 150, phone: '60120000002', problem: 'Gagal hantar 2x — x', action: 'Risiko return — call HARI INI. y' }),
-    it({ sale: 'ON-3', nama: 'PELANGGAN TIGA', problem: 'J&T On Hold — Alamat tidak lengkap', action: 'z', address: 'NO 1 JALAN CONTOH', reminder: true }),
     it({ sale: 'ON-4', nama: 'PELANGGAN EMPAT', src: 'AL KAUSSAR', trk: '630000000004', cod: 199, problem: 'q', action: 'w' }),
+    it({ sale: 'ON-3', nama: 'PELANGGAN TIGA', problem: 'J&T On Hold — Alamat tidak lengkap', action: 'z', address: 'NO 1 JALAN CONTOH', reminder: true }),
     it({ sale: 'ON-5', nama: 'PELANGGAN LIMA', src: 'AL KAUSSAR', cod: 100, phone: '60120000005', pospada: true, problem: 'Pospada 15/11 dah lepas', action: 'Tarikh pospada 15/11 dah lepas — tekan Process atau tukar tarikh.' }),
   ], '06/12 08:50');
-  assert.equal(m, [
-    '⚠️ *Order bermasalah — Khai* (06/12 08:50)',
+  assert.deepEqual(msgs.map((m) => [m.product, m.items.map((x) => x.sale)]), [['AJWA', ['ON-2', 'ON-3']], ['AL KAUSSAR', ['ON-4', 'ON-5']]]);
+  assert.equal(msgs[0].msg, [
+    '⚠️ *Order bermasalah AJWA — Khai* (06/12 08:50)',
     '',
     '2 Order AJWA',
-    '1 Order AL KAUSSAR',
-    '1 Order Pospada Dah Lepas',
     '',
     '━━━ *AJWA* ━━━',
     '',
@@ -187,6 +186,12 @@ test('staffMessage: counts first, then AJWA / AL KAUSSAR / Pospada sections, num
     '🔔 Peringatan: J&T On Hold — Alamat tidak lengkap',
     'Alamat sekarang: NO 1 JALAN CONTOH',
     '👉 z',
+  ].join('\n'));
+  assert.equal(msgs[1].msg, [
+    '⚠️ *Order bermasalah AL KAUSSAR — Khai* (06/12 08:50)',
+    '',
+    '1 Order AL KAUSSAR',
+    '1 Order Pospada Dah Lepas',
     '',
     '━━━ *AL KAUSSAR* ━━━',
     '',
@@ -197,16 +202,18 @@ test('staffMessage: counts first, then AJWA / AL KAUSSAR / Pospada sections, num
     '',
     '━━━ *POSPADA DAH LEPAS* ━━━',
     '',
-    '1. ON-5 PELANGGAN LIMA (AL KAUSSAR)',
+    '1. ON-5 PELANGGAN LIMA',
     'COD RM100',
     'Tel: 60120000005',
     '👉 Tarikh pospada 15/11 dah lepas — tekan Process atau tukar tarikh.',
   ].join('\n'));
-  assert.doesNotMatch(m, /remit|Collection|Bizapp #|komisen/i);
+  for (const m of msgs) assert.doesNotMatch(m.msg, /remit|Collection|Bizapp #|komisen/i);
 });
 
-test('staffMessage: only sections that have orders', () => {
-  const m = staffMessage('Madi', [it({ sale: 'ON-6', nama: 'P', src: 'AL KAUSSAR', problem: 'q', action: 'w' })], '06/12 09:50');
-  assert.match(m, /\n\n1 Order AL KAUSSAR\n\n━━━ \*AL KAUSSAR\* ━━━\n/);
-  assert.doesNotMatch(m, /Order AJWA|POSPADA|\*AJWA\*/);
+test('staffMessages: a product with no problem orders gets no message', () => {
+  const msgs = staffMessages('Madi', [it({ sale: 'ON-6', nama: 'P', src: 'AJWA', pospada: true, problem: 'p', action: 'a' })], '06/12 09:50');
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].product, 'AJWA');
+  assert.ok(msgs[0].msg.startsWith(['⚠️ *Order bermasalah AJWA — Madi* (06/12 09:50)', '', '1 Order Pospada Dah Lepas', '', '━━━ *POSPADA DAH LEPAS* ━━━', ''].join('\n')));
+  assert.ok(!msgs[0].msg.includes('AL KAUSSAR') && !msgs[0].msg.includes('━━━ *AJWA* ━━━'));
 });

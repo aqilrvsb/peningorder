@@ -202,18 +202,25 @@ export function pickNew(items: Item[], phones: Record<string, string>, sent: Map
   return per;
 }
 
-export function staffMessage(name: string, items: Item[], when: string): string {
-  // Owner format (2026-12-06): counts first, then one section each for AJWA, AL KAUSSAR, overdue pospada.
-  const groups: [string, string, Item[]][] = [
-    ['Order AJWA', 'AJWA', items.filter((x) => !x.pospada && x.src === 'AJWA')],
-    ['Order AL KAUSSAR', 'AL KAUSSAR', items.filter((x) => !x.pospada && x.src === 'AL KAUSSAR')],
+// Owner format (2026-12-06): AJWA and AL KAUSSAR are SEPARATE messages (AJWA first). Each: counts first, then a
+// section for the product's problem orders and one for its overdue pospada, orders numbered.
+export function staffMessages(name: string, items: Item[], when: string): { product: Item['src']; items: Item[]; msg: string }[] {
+  return (['AJWA', 'AL KAUSSAR'] as const)
+    .map((product) => ({ product, items: items.filter((x) => x.src === product) }))
+    .filter((m) => m.items.length)
+    .map((m) => ({ ...m, msg: productMessage(name, m.product, m.items, when) }));
+}
+
+function productMessage(name: string, product: Item['src'], items: Item[], when: string): string {
+  const groups = ([
+    [`Order ${product}`, product, items.filter((x) => !x.pospada)],
     ['Order Pospada Dah Lepas', 'POSPADA DAH LEPAS', items.filter((x) => x.pospada)],
-  ].filter(([, , g]) => (g as Item[]).length) as [string, string, Item[]][];
-  const L = [`⚠️ *Order bermasalah — ${name}* (${when})`, '', ...groups.map(([label, , g]) => `${g.length} ${label}`)];
+  ] as [string, string, Item[]][]).filter(([, , g]) => g.length);
+  const L = [`⚠️ *Order bermasalah ${product} — ${name}* (${when})`, '', ...groups.map(([label, , g]) => `${g.length} ${label}`)];
   for (const [, head, g] of groups) {
     L.push('', `━━━ *${head}* ━━━`);
     g.forEach((x, i) => {
-      L.push('', `${i + 1}. ${x.red ? '🔴 ' : ''}${x.sale} ${x.nama}${x.pospada ? ` (${x.src})` : ''}`);
+      L.push('', `${i + 1}. ${x.red ? '🔴 ' : ''}${x.sale} ${x.nama}`);
       L.push(`${x.trk ? `Tracking ${x.trk} · ` : ''}${x.cod > 0 ? `COD RM${x.cod.toFixed(0)}` : 'Sudah bayar'}`);
       if (x.phone) L.push(`Tel: ${x.phone}`);
       if (!x.pospada) L.push(`${x.reminder ? '🔔 Peringatan: ' : ''}${x.problem}`); // pospada: the 👉 line already says it

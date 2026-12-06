@@ -1,12 +1,12 @@
 // staff-alerts: per-marketer WhatsApp alerts for problem AJWA + AL KAUSSAR orders (team akhirulnaim).
 // Cron hourly 08:50-21:50 MYT; anything found at night waits for the 08:50 run (Susu Ajwa: no sends 22:00-08:00).
-// One grouped message per marketer per run, each event once (ledger = this job's own ops_automation_log rows),
+// Per marketer per run: one AJWA message + one AL KAUSSAR message (only if that product has new problems), each event once (ledger = this job's own ops_automation_log rows),
 // 2x+ failures get one morning reminder a day. Recipients: platform_secrets.ajwa_kaussar_automation.staff_phones
 // (idstaff -> owner-given 60… fallback); the number used is the marketer's own Profile "No. WhatsApp" when valid,
 // so they change it themselves. Sends only when .staff_alerts_live is true. ?dry=1 = build the messages, send nothing.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessage, dupeOthers, staffPhone, type Item } from "./logic.ts";
+import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, type Item } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const WA_SEND = "https://dev-muse-automaton-production.up.railway.app/api/send";
@@ -113,9 +113,10 @@ serve(async (req) => {
     const per = pickNew(items, phones, sent, today, hour < 12);
     const when = `${now.slice(8, 10)}/${now.slice(5, 7)} ${now.slice(11, 16)}`;
     for (const [staff, list] of per) {
-      const msg = staffMessage(names.get(staff) || staff, list, when);
-      const ok = dry ? false : await sendWa(admin, phones[staff], msg);
-      out.sent.push({ staff, keys: list.map((x) => x.key), ok, ...(dry ? { msg } : {}) });
+      for (const m of staffMessages(names.get(staff) || staff, list, when)) { // AJWA and AL KAUSSAR = separate messages
+        const ok = dry ? false : await sendWa(admin, phones[staff], m.msg);
+        out.sent.push({ staff, product: m.product, keys: m.items.map((x) => x.key), ok, ...(dry ? { msg: m.msg } : {}) });
+      }
     }
   } catch (e) {
     out.errors.push(err(e));
