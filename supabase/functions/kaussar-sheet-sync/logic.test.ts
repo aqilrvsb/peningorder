@@ -1,7 +1,13 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress, appendCheck, boxCalc } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups } from './logic.ts';
+import type { AddrRow } from './logic.ts';
+import fs from 'node:fs';
+// Production passes the postcode table (my_postcodes = this public dataset).
+const G = JSON.parse(fs.readFileSync(new URL('../../data/malaysia-postcodes.json', import.meta.url), 'utf8'));
+const gaz = makeGaz(G.state.flatMap((s: any) => s.city.flatMap((c: any) => c.postcode.map((p: string) => ({ postcode: p, town: c.name, state: s.name })))));
+const sheetAddress = (r: AddrRow) => sheetAddr(r, gaz);
 
 // MYT = UTC+8, so '2026-12-06T01:56:00Z' is 06/12 09:56 MYT.
 const ev = (sg: string, st: string, iso: string) => ({ sg, st, at: new Date(iso) });
@@ -193,22 +199,46 @@ test('appendCheck: an appended tracking missing from its row is reported', () =>
 
 test('sheetAddress matches the AJWA tidy rules', () => {
   assert.equal(sheetAddress({ address_customer: 'PT 1 TAMAN X KAMPUNG Q 16450 KETEREH KELANTAN', postcode_customer: '16450', city_customer: 'Ketereh', state_customer: 'KELANTAN' }),
-    'PT 1 TAMAN X KAMPUNG Q, 16450 KETEREH, KELANTAN');
+    'PT 1 TAMAN X, KAMPUNG Q, 16450 KETEREH, KELANTAN'); // R7
 });
 
-// Test-only cross-import: the deployed functions are self-contained, so the address tidy is copied.
-// This pins the copy to the AJWA original on every address fixture used by either test file.
-import { bzAddress } from '../ajwa-keyin/logic.ts';
-test('sheetAddress is identical to AJWA bzAddress (no drift between the two copies)', () => {
-  const fixtures = [
-    { address_customer: 'NO 2 JALAN B, 20400 KUALA TERENGGANU', postcode_customer: '20400', city_customer: 'Kuala Terengganu', state_customer: 'TERENGGANU' },
-    { address_customer: 'NO 1 3A JALAN R 36000 TELUK INTAN PERAK', postcode_customer: '36000', city_customer: 'Teluk Intan Perak', state_customer: 'PERAK' },
-    { address_customer: 'NO 9 JALAN A, TAMAN B, 17700, JELI, KELANTAN', postcode_customer: '17700', city_customer: 'Jeli', state_customer: 'KELANTAN' },
-    { address_customer: 'KG A JALAN B 71150 LINGGI N SEMBILAN.', postcode_customer: '71150', city_customer: 'Linggi', state_customer: 'NEGERI SEMBILAN' },
-    { address_customer: 'RUMAH A, LOT 3 JALAN B, KUALA LIPIS, PAHANG\nKUALA LIPIS,PAHANG,MALAYSIA', postcode_customer: '27200', city_customer: 'Kuala Lipis', state_customer: 'PAHANG' },
-    { address_customer: 'RESIDENSI X 1, L08-02, JALAN Y, BANDAR TUN RAZAK, 56000 KUALA LUMPUR', postcode_customer: '56000', city_customer: 'Kuala Lumpur', state_customer: 'KUALA LUMPUR' },
-    { address_customer: '23 TAMAN X,LORONG Y 3,JALAN KUALA KEDAH\nALOR SETAR,KEDAH,MALAYSIA', postcode_customer: '05400', city_customer: 'Alor Setar', state_customer: 'Kedah' },
-    { address_customer: 'NO 3 JALAN C, 11900 BAYAN LEPAS, PENANG', postcode_customer: '11900', city_customer: 'Bayan Lepas', state_customer: 'PULAU PINANG' },
-  ];
-  for (const f of fixtures) assert.equal(sheetAddress(f), bzAddress(f), f.address_customer);
+// The deployed functions are self-contained, so the address tidy is copied: the two files must be byte-identical.
+test('address.ts is byte-identical to ../ajwa-keyin/address.ts (no drift between the two copies)', () => {
+  assert.equal(fs.readFileSync(new URL('./address.ts', import.meta.url), 'utf8'), fs.readFileSync(new URL('../ajwa-keyin/address.ts', import.meta.url), 'utf8'));
+});
+
+test('sheetAddress keeps a delivery instruction at the end in brackets (no note column in the sheet)', () => {
+  assert.equal(sheetAddress({ address_customer: 'NO 1 JALAN X (CALL SEBELUM HANTAR) 43000 KAJANG SELANGOR', postcode_customer: '43000', city_customer: 'KAJANG', state_customer: 'SELANGOR' }),
+    'NO 1 JALAN X, 43000 KAJANG, SELANGOR (CALL SEBELUM HANTAR)');
+});
+
+test('sheetAddress: "NO,20 LORONG,17" -> "NO 20, LORONG 17," (same rule as AJWA)', () => {
+  assert.equal(
+    sheetAddress({ address_customer: 'NO,20 LORONG,17 TAMAN MEWAH KAMUNTING', postcode_customer: '34600', city_customer: 'TAIPING', state_customer: 'PERAK' }),
+    'NO 20, LORONG 17, TAMAN MEWAH, 34600 KAMUNTING, PERAK'); // R4: 34600 is KAMUNTING
+});
+
+// ---- Report helpers (Susu Ajwa cadence: news per run, full picture daily) ----
+const sheetRow = (trk: string, E: string, K: string, L: string) => ['06/12/2026', '', trk, 'COD', E, 'NAMA', '', '', '', '', K, L, '', '', ''];
+test('sheetStats: status counts and Tunggu remit count + RM from the data rows only', () => {
+  const vals: string[][] = [['RM1'], ['RM2'], [''], [''], [''], ['TARIKH']];
+  vals.push(sheetRow('630000000001', 'RM299.00', 'Sampai', 'Tunggu remit'), sheetRow('630000000002', '299', 'Sampai', '✔ COD'),
+    sheetRow('630000000003', 'RM150.00', 'Dalam perjalanan', ''), sheetRow('', 'RM999.00', 'Sampai', 'Tunggu remit'),
+    sheetRow('630000000004', 'RM299.00', 'Sampai', 'Tunggu remit'));
+  const s = sheetStats(vals);
+  assert.deepEqual(s.byK, { Sampai: 3, 'Dalam perjalanan': 1 });
+  assert.deepEqual(s.tunggu, { n: 2, rm: 598 });
+});
+
+test('kNews: only a parcel that just became Gagal hantar/Return is news', () => {
+  const changes = [{ sale: 'ON-1', to: 'Gagal hantar' }, { sale: 'ON-2', to: 'Sampai' }, { sale: 'ON-3', to: 'Return' }];
+  const appended = [{ sale: 'ON-4', K: 'Gagal hantar' }, { sale: 'ON-5', K: 'Dalam perjalanan' }];
+  const fails = [{ sale: 'ON-1', J: 'x' }, { sale: 'ON-4', J: 'y' }, { sale: 'ON-9', J: 'old' }];
+  const n = kNews(changes, appended, fails);
+  assert.deepEqual(n.fails.map((x) => x.sale), ['ON-1', 'ON-4']);
+  assert.deepEqual(n.returns.map((x) => x.sale), ['ON-3']);
+});
+
+test('remitGroups: one line per remit batch', () => {
+  assert.deepEqual(remitGroups([{ at: '05/12/2026 14:43', jualan: 299 }, { at: '05/12/2026 14:43', jualan: 150 }]), [{ at: '05/12/2026 14:43', n: 2, total: 449 }]);
 });

@@ -1,0 +1,111 @@
+// Report helpers for AJWA + AL KAUSSAR (Susu Ajwa report cadence, runbook Part C).
+// Every 5-h run sends news only (index.ts); one full daily report after the 23:00 run (buildDaily).
+
+export type Who = { sale: string; nama: string; staff: string };
+export type Seos = { kind: 'call' | 'hq' | 'transit' | 'none'; fails: number; today: boolean; text: string };
+
+// AJWA status as written by jnt-track-sync into seos.
+export function ajwaSeos(seosIn: string): Seos {
+  const s = String(seosIn || '').trim();
+  const f = /Failed delivery attempt (\d+)x: (.*?)(?: \(\d\d\/\d\d.*)?$/.exec(s);
+  if (/^J&T: (Failed delivery attempt|On Delivery hari ini)/.test(s) && f) {
+    return { kind: 'call', fails: Number(f[1]), today: /^J&T: On Delivery hari ini/.test(s), text: f[2].trim() };
+  }
+  if (/^J&T: (Menunggu pickup|Problem -)/.test(s)) return { kind: 'hq', fails: 0, today: false, text: s.replace(/^J&T: /, '') };
+  if (/^J&T: /.test(s)) return { kind: 'transit', fails: 0, today: false, text: s.replace(/^J&T: /, '') };
+  return { kind: 'none', fails: 0, today: false, text: s };
+}
+
+// A hold/flag is news only if the previous run did not report the same thing.
+export function fresh<T extends { sale: string; why: string }>(prev: { sale: string; why: string }[] | undefined, cur: T[]): T[] {
+  const seen = new Set((prev || []).map((x) => `${x.sale}|${x.why}`));
+  return cur.filter((x) => !seen.has(`${x.sale}|${x.why}`));
+}
+
+// KAUSSAR remits grouped by remit time (one ParcelDaily batch = one bank credit).
+export function remitBatches(remits: { at: string; jualan: number }[]): { at: string; n: number; total: number }[] {
+  const m = new Map<string, { at: string; n: number; total: number }>();
+  for (const r of remits) {
+    const b = m.get(r.at) || { at: r.at, n: 0, total: 0 };
+    b.n++; b.total += Number(r.jualan) || 0;
+    m.set(r.at, b);
+  }
+  const key = (at: string) => at.replace(/^(\d\d)\/(\d\d)\/(\d{4})/, '$3$2$1');
+  return [...m.values()].sort((a, b) => (key(a.at) < key(b.at) ? -1 : 1));
+}
+
+export type DailyData = {
+  title: string; since: string; names: Record<string, string>;
+  holds: (Who & { why: string })[]; locked: (Who & { why: string })[]; changed: (Who & { why: string })[];
+  call: (Who & { phone: string; trk: string; cod: number; text: string; fails: number; today: boolean })[];
+  keyed: (Who & { bizId: string; mix: string; combo: string; note: string; jenis: string; price: number; trk: string })[];
+  tracking: (Who & { trk: string; bizId: string })[];
+  success: (Who & { trk: string })[];
+  returns: (Who & { trk: string; why: string })[];
+  transit: (Who & { trk: string; bizId: string })[];
+  hq: (Who & { trk: string; bizId: string; why: string })[];
+  pospada: { sale: string; nama: string; date: string; overdue: boolean; isNew: boolean }[];
+  k: null | {
+    at: string; call: (Who & { phone: string; trk: string; cod: number; J: string })[];
+    remits: { at: string; n: number; total: number }[]; delivered: number; newRows: number; transit: number;
+    tunggu: { n: number; rm: number };
+    box: null | { ok: boolean; total: number; collection: number; returned: number; remaining: number; customers: number };
+  };
+};
+
+const rm = (n: number) => `RM${Number(n || 0).toFixed(2)}`;
+const rm0 = (n: number) => `RM${Number(n || 0).toFixed(0)}`;
+const dm = (ymd: string) => `${String(ymd).slice(8, 10)}/${String(ymd).slice(5, 7)}`;
+
+export function buildDaily(d: DailyData): string {
+  const who = (x: Who) => `${x.sale} ${x.nama} (${d.names[x.staff] || x.staff || '-'})`;
+  // Susu Ajwa: every AJWA customer named gets id_sale + name + tracking, or the Bizapp # if not tracked yet.
+  const where = (x: { trk?: string; bizId?: string }) => (x.trk ? x.trk : x.bizId ? `#${x.bizId} — tunggu tracking HQ` : '-');
+  const pay = (cod: number) => (cod > 0 ? `COD ${rm0(cod)}` : 'POS');
+  const L: string[] = [`📋 *Laporan harian AJWA + AL KAUSSAR* ${d.title}`, `(sejak ${d.since})`];
+
+  const need = [...d.changed, ...d.locked, ...d.holds].map((x) => `• ${who(x)} — ${x.why}`);
+  if (need.length) L.push('', '⚠️ *Perlu tindakan*', ...need);
+
+  L.push('', '━━ *AJWA* ━━');
+  const call = [...d.call].sort((a, b) => b.fails - a.fails);
+  L.push('', `📞 *Perlu call* (${call.length})`);
+  if (!call.length) L.push('• Tiada');
+  for (const c of call) {
+    L.push(`${c.fails >= 2 ? '🔴' : '•'} ${who(c)} ${c.phone} — ${c.trk} — ${pay(c.cod)} — Gagal ${c.fails}x: ${c.text}` +
+      ` — Tindakan: ${c.today ? 'J&T cuba lagi hari ini, call pelanggan' : 'call pelanggan, minta J&T hantar semula'}`);
+  }
+  if (d.keyed.length) {
+    L.push('', `🆕 *Dah key in Bizapp* (${d.keyed.length})`);
+    for (const k of d.keyed) L.push(`• ${who(k)} #${k.bizId} — ${k.mix} → ${k.combo}${k.note ? ` + nota "${k.note}"` : ''} — ${k.jenis} ${rm0(k.price)}`);
+  }
+  if (d.tracking.length) L.push('', `🚚 *Tracking HQ ditulis* (${d.tracking.length})`, ...d.tracking.map((x) => `• ${who(x)} #${x.bizId} → ${x.trk}`));
+  if (d.success.length) L.push('', `✅ *Berjaya sampai* (${d.success.length})`, ...d.success.map((x) => `• ${who(x)} ${x.trk}`));
+  if (d.returns.length) L.push('', `↩️ *Return* (${d.returns.length})`, ...d.returns.map((x) => `• ${who(x)} ${x.trk} — ${x.why}`));
+  if (d.transit.length) L.push('', `🛻 *Dalam perjalanan* (${d.transit.length})`, ...d.transit.map((x) => `• ${who(x)} ${where(x)}`));
+  if (d.hq.length) L.push('', `🏭 *Isu HQ / J&T* (${d.hq.length})`, ...d.hq.map((x) => `• ${who(x)} ${where(x)} — ${x.why}`));
+  if (d.pospada.length) {
+    L.push('', `📅 *Pospada* (${d.pospada.length})`);
+    for (const p of d.pospada) L.push(`• ${p.sale} ${p.nama} — ${dm(p.date)} — ${p.overdue ? 'LEWAT, tekan Process' : p.isNew ? 'baru' : 'sampai tarikh hari ini, tekan Process'}`);
+  }
+
+  L.push('', '━━ *AL KAUSSAR* ━━');
+  const k = d.k;
+  if (!k) {
+    L.push('• tiada run sheet sejak laporan lepas — semak kaussar-sheet-sync');
+  } else {
+    L.push(`(sheet dikemas kini ${k.at})`);
+    L.push('', `📞 *Perlu call* (${k.call.length})`);
+    if (!k.call.length) L.push('• Tiada');
+    for (const c of k.call) L.push(`• ${who(c)} ${c.phone} — ${c.trk} — ${pay(c.cod)} — ${c.J}`);
+    if (k.remits.length) L.push('', '💰 *COD diremit*', ...k.remits.map((b) => `• ${b.at} — ${b.n} order — ${rm(b.total)}`));
+    L.push('', `✅ Sampai: ${k.delivered} · 🛻 Dalam perjalanan: ${k.transit} · ➕ Baris baru: ${k.newRows}`);
+    L.push(`⏳ Tunggu remit: ${k.tunggu.n} order, ${rm(k.tunggu.rm)}`);
+    if (k.box) {
+      L.push(`📦 Kotak: Jualan ${rm(k.box.total)} | Collection ${rm(k.box.collection)} | Return ${rm(k.box.returned)} | Remaining ${rm(k.box.remaining)} | Customer ${k.box.customers}` +
+        (k.box.ok ? ' ✅' : ' ⚠️ tak sama dengan baris'));
+    }
+    L.push('🔒 Kolum Finance tidak disentuh.');
+  }
+  return L.join('\n');
+}

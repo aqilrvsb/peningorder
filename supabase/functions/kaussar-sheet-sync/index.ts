@@ -16,7 +16,7 @@
 // ?target=test = the private test copy of the sheet (always written, unless ?dry=1).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parcelState, newRow, cellPatches, appendCheck, boxCalc, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block } from "./logic.ts";
+import { parcelState, newRow, cellPatches, appendCheck, boxCalc, sheetStats, kNews, remitGroups, makeGaz, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block, type Gaz } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000;
@@ -31,6 +31,19 @@ const err = (e: unknown) => String((e as any)?.message || e);
 const mytNow = () => new Date(Date.now() + 8 * 3600_000).toISOString();
 const money = (s: unknown) => Number(String(s ?? "").replace(/[^0-9.\-]/g, "")) || 0;
 const rm = (n: number) => `RM${n.toFixed(2)}`;
+
+// Postcode -> town/state table for the address tidy (same as ajwa-keyin; PostgREST pages of 1000).
+async function loadGaz(admin: any): Promise<Gaz> {
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await admin.from("my_postcodes").select("postcode,town,state").order("postcode").order("town").range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  if (rows.length < 2500) throw new Error(`my_postcodes hanya ${rows.length} baris`);
+  return makeGaz(rows);
+}
 
 serve(async (req) => {
   const startedAt = Date.now();
@@ -50,7 +63,7 @@ serve(async (req) => {
 
   const out = {
     dry, target: target || "live", appended: [] as any[], patched: [] as any[], changes: [] as any[], remits: [] as any[],
-    fails: [] as any[], orphans: [] as string[], dupes: [] as string[], box: null as any, errors: [] as string[],
+    fails: [] as any[], orphans: [] as string[], dupes: [] as string[], box: null as any, stats: null as any, errors: [] as string[],
   };
   let report = "";
   try {
@@ -145,10 +158,14 @@ serve(async (req) => {
         }
         s = parcelState(ev, remit, fail, o.type_payment);
       }
-      wanted.push({ o, trk, s, fetched, who: { sale: o.id_sale, nama: String(o.name_customer || "").trim(), staff: o.marketer_id_staff || "", trk } });
+      wanted.push({ o, trk, s, fetched, who: { sale: o.id_sale, nama: String(o.name_customer || "").trim(), staff: o.marketer_id_staff || "", trk,
+        phone: String(o.phone_customer || ""), cod: String(o.type_payment || "").toUpperCase() === "CASH" ? 0 : Number(o.total_sale) || 0 } });
     }
 
     // ---- 4. Fresh read, then appends + patches by tracking (final review #5) ----------------------
+    // New rows need the postcode table for the address (Susu Ajwa R1-R10); without it they wait a run.
+    let gaz: Gaz | null = null;
+    try { gaz = await loadGaz(admin); } catch (e) { out.errors.push(`Jadual poskod gagal (${err(e)}) — baris baru ditangguh ke run seterusnya`); }
     const read2 = await proxy("read");
     const values2: string[][] = read2.values || [];
     const fresh = indexSheet(values2);
@@ -163,7 +180,8 @@ serve(async (req) => {
       const s = !w.fetched && rowNo && c[10] === w.s.K ? { ...w.s, J: String(c[9] ?? "") } : w.s;
       if (s.K === "Gagal hantar") out.fails.push({ ...w.who, J: s.J });
       if (!rowNo) {
-        appendRows.push(newRow(w.o, s));
+        if (!gaz) continue;
+        appendRows.push(newRow(w.o, s, gaz));
         appendWho.push({ ...w.who, K: s.K, jualan: Number(w.o.total_sale) });
         continue;
       }
@@ -199,15 +217,18 @@ serve(async (req) => {
     const after: string[][] = reread ? reread.values || [] : values2;
     if (reread && out.appended.length) out.errors.push(...appendCheck(reread, out.appended));
     out.box = boxCheck(after);
-    report = await buildReport(admin, out);
+    out.stats = sheetStats(after);
   } catch (e) {
     out.errors.push(err(e));
-    report = await buildReport(admin, out);
   }
 
+  // Susu Ajwa report cadence: a message only for news (new remit batch, new failure/return, errors,
+  // box mismatch); rows added and other status changes go in the daily report after 23:00.
+  const news = kNews(out.changes, out.appended, out.fails);
+  report = await buildReport(admin, out, news);
   const summary = { ...out, ms: Date.now() - startedAt };
   await admin.from("ops_automation_log").insert({ job: "kaussar-sheet-sync", dry, summary: { ...summary, report } });
-  const worth = out.appended.length || out.changes.length || out.remits.length || out.errors.length || (out.box && !out.box.ok);
+  const worth = out.remits.length || news.fails.length || news.returns.length || out.errors.length || (out.box && !out.box.ok);
   const sent = worth && !target ? await sendWa(admin, conf.notify_phone, report) : false;
   console.log("kaussar-sheet-sync", JSON.stringify({ dry, target: out.target, appended: out.appended.length, patched: out.patched.length, errors: out.errors.length }));
   return json(out.errors.length && !out.appended.length && !out.patched.length ? 500 : 200, { ...summary, report, sent });
@@ -276,7 +297,7 @@ async function staffNames(admin: any, ids: string[]): Promise<Map<string, string
   return new Map((data || []).map((p: any) => [p.idstaff, String(p.full_name || p.username || p.idstaff).split(" ")[0]]));
 }
 
-async function buildReport(admin: any, o: any): Promise<string> {
+async function buildReport(admin: any, o: any, n: { fails: any[]; returns: any[] }): Promise<string> {
   const names = await staffNames(admin, [...o.appended, ...o.changes, ...o.remits, ...o.fails].map((x: any) => x.staff));
   const who = (x: any) => `${x.sale} ${x.nama} (${names.get(x.staff) || x.staff || "-"})`;
   const t = mytNow();
@@ -289,16 +310,18 @@ async function buildReport(admin: any, o: any): Promise<string> {
       `• Jualan ${rm(s.total)} vs ${rm(c.total)} · Collection ${rm(s.collection)} vs ${rm(c.collection)}`,
       `• Return ${rm(s.returned)} vs ${rm(c.returned)} · Remaining ${rm(s.remaining)} vs ${rm(c.remaining)}`);
   }
-  if (o.fails.length) L.push("", `📞 *Gagal hantar — perlu call* (${o.fails.length})`, ...o.fails.map((x: any) => `• ${who(x)} ${x.trk} — ${x.J}`));
-  if (o.appended.length) L.push("", `➕ *${o.dry ? "Akan tambah" : "Baris baru"}* (${o.appended.length})`, ...o.appended.map((x: any) => `• ${who(x)} ${x.trk} — ${x.K} — ${rm(x.jualan)}`));
+  const pay = (c: number) => (c > 0 ? `COD RM${Number(c).toFixed(0)}` : "CASH");
+  if (n.fails.length) L.push("", `📞 *Gagal hantar baru — perlu call* (${n.fails.length})`, ...n.fails.map((x: any) => `• ${who(x)} ${x.phone || ""} — ${x.trk} — ${pay(x.cod)} — ${x.J}`));
+  if (n.returns.length) L.push("", `↩️ *Return baru* (${n.returns.length})`, ...n.returns.map((x: any) => `• ${who(x)} ${x.trk}`));
   if (o.remits.length) {
-    const tot = o.remits.reduce((s: number, x: any) => s + x.jualan, 0);
-    L.push("", `💰 *COD diremit* (${o.remits.length}, ${rm(tot)})`, ...o.remits.map((x: any) => `• ${who(x)} — ${x.at}`));
+    L.push("", "💰 *COD diremit*", ...remitGroups(o.remits).map((b) => `• ${b.at} — ${b.n} order — ${rm(b.total)}`), ...o.remits.map((x: any) => `   ◦ ${who(x)} ${rm(x.jualan)}`));
   }
-  if (o.changes.length) L.push("", `🔄 *Status berubah* (${o.changes.length})`, ...o.changes.map((x: any) => `• ${who(x)} — ${x.from} → ${x.to}`));
+  const other = o.appended.length + o.changes.length - n.fails.length - n.returns.length;
+  if (other > 0) L.push("", `ℹ️ Lain-lain run ini: ${o.appended.length} baris baru, ${o.changes.length} status berubah — butiran dalam laporan harian 23:20.`);
+  if (o.box?.ok) L.push("", `✅ Kotak atas betul: ${o.box.calc.orders} order, Jualan ${rm(o.box.calc.total)}, Collection ${rm(o.box.calc.collection)}, Remaining ${rm(o.box.calc.remaining)}`);
+  L.push("🔒 Kolum Finance tidak disentuh.");
   if (o.orphans.length) L.push("", `❔ *Tracking dalam sheet tiada dalam PeningOrder* (${o.orphans.length}): ${o.orphans.slice(0, 10).join(", ")}`);
   if (o.dupes.length) L.push("", `❔ *Tracking berulang dalam sheet*: ${o.dupes.slice(0, 10).join(", ")}`);
-  if (o.box?.ok) L.push("", `✅ Kotak atas betul: ${o.box.calc.orders} order, Jualan ${rm(o.box.calc.total)}, Collection ${rm(o.box.calc.collection)}, Remaining ${rm(o.box.calc.remaining)}`);
   return L.join("\n");
 }
 

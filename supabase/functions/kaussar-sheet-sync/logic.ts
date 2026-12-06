@@ -7,7 +7,9 @@ export type Remit = { at: Date };
 export type Fail = { reason: string; dp: string } | null; // latest failed attempt from tracking.my
 export type ParcelState = { B: string; J: string; K: string; L: string; M: string };
 export type Block = { row: number; col: number; values: string[][] };
-export type AddrRow = { address_customer?: string | null; postcode_customer?: string | null; city_customer?: string | null; state_customer?: string | null };
+import { tidyAddress, type AddrRow, type Gaz } from './address.ts';
+export { makeGaz } from './address.ts';
+export type { AddrRow, Gaz } from './address.ts';
 export type KOrder = AddrRow & {
   date_order: string; tracking_number: string; type_payment: string; total_sale: number;
   name_customer: string; phone_customer: string; receipt_payment_url: string | null;
@@ -76,11 +78,11 @@ function sheetPhone(s: string): string {
 }
 
 // A..M for a new sheet row (N/O are never written).
-export function newRow(o: KOrder, s: ParcelState): (string | number)[] {
+export function newRow(o: KOrder, s: ParcelState, gaz?: Gaz): (string | number)[] {
   const [y, m, d] = String(o.date_order).slice(0, 10).split('-');
   const cash = String(o.type_payment).toUpperCase() === 'CASH';
   return [`${d}/${m}/${y}`, s.B, String(o.tracking_number).trim(), cash ? 'CASH' : 'COD', Number(o.total_sale),
-    cleanName(o.name_customer), sheetPhone(o.phone_customer), sheetAddress(o),
+    cleanName(o.name_customer), sheetPhone(o.phone_customer), sheetAddress(o, gaz),
     cash ? (o.receipt_payment_url || '-') : '-', s.J, s.K, s.L, s.M];
 }
 
@@ -131,124 +133,37 @@ export function appendCheck(read: { values: string[][]; tableEnd: number; lastDa
   return errs;
 }
 
-// Address tidy — keep IDENTICAL to bzAddress in ../ajwa-keyin/logic.ts (functions deploy self-contained).
-export const sheetAddress = (r: AddrRow) => bzAddress(r);
+// Address tidy: ./address.ts is a byte-identical copy of ../ajwa-keyin/address.ts (drift test). The sheet has no
+// note column, so a delivery instruction stays at the end of column H in brackets (never dropped).
+export const sheetAddress = (r: AddrRow, gaz?: Gaz) => { const t = tidyAddress(r, gaz); return t.note ? `${t.address} (${t.note})` : t.address; };
 
-const STATE_ALIASES: Record<string, string[]> = {
-  'PULAU PINANG': ['PULAU PINANG', 'P. PINANG', 'P.PINANG', 'PENANG'],
-  'KUALA LUMPUR': ['WILAYAH PERSEKUTUAN KUALA LUMPUR', 'W.P. KUALA LUMPUR', 'WP KUALA LUMPUR', 'KUALA LUMPUR'],
-  'NEGERI SEMBILAN': ['NEGERI SEMBILAN', 'N. SEMBILAN', 'N.SEMBILAN', 'N SEMBILAN', 'NS'],
-  'MELAKA': ['MELAKA', 'MALACCA'],
-  'TERENGGANU': ['TERENGGANU', 'TRENGGANU'],
-  'PUTRAJAYA': ['WP PUTRAJAYA', 'PUTRAJAYA'],
-  'LABUAN': ['WP LABUAN', 'LABUAN'],
-};
-const isWordChar = (c: string | undefined) => !!c && /[A-Z0-9]/.test(c);
-
-// Last index of w in s as a whole word, or -1.
-function lastWordIdx(s: string, w: string): number {
-  if (!w) return -1;
-  let i = s.lastIndexOf(w);
-  while (i >= 0) {
-    if (!isWordChar(s[i - 1]) && !isWordChar(s[i + w.length])) return i;
-    i = i === 0 ? -1 : s.lastIndexOf(w, i - 1);
+// ---- Report helpers (Susu Ajwa cadence: each run sends news only; the daily report has the full picture) ----
+// Data rows' status counts and Tunggu remit (count + RM of column E) — for the daily report.
+export function sheetStats(values: string[][]) {
+  const byK: Record<string, number> = {};
+  let n = 0, rm = 0;
+  for (let i = FIRST_DATA_ROW - 1; i < values.length; i++) {
+    const c = values[i] || [];
+    if (!String(c[2] ?? '').trim()) continue;
+    const k = String(c[10] ?? '').trim() || '-';
+    byK[k] = (byK[k] || 0) + 1;
+    if (String(c[11] ?? '').trim() === 'Tunggu remit') { n++; rm += money(c[4]); }
   }
-  return -1;
+  return { byK, tunggu: { n, rm: Math.round(rm * 100) / 100 } };
 }
-const endAlias = (s: string, aliases: string[]) => aliases.find((a) => s.endsWith(a) && !isWordChar(s[s.length - a.length - 1]));
 
-// One uppercase line "street..., POSTCODE CITY, STATE". Keeps all content; adds postcode/city/state
-// only when missing (Susu Ajwa 2026-12-06). Also used for the KAUSSAR sheet column H.
-function bzAddress(r: AddrRow): string {
-  const trimTail = (x: string) => {
-    let prev = '';
-    while (prev !== x) { prev = x; x = x.replace(/[\s,.|]+$/, '').replace(/(,\s*|\s+)MALAYSIA$/, ''); }
-    return x === 'MALAYSIA' ? '' : x;
+// News this run: parcels that just became Gagal hantar (call) or Return.
+export function kNews<F extends { sale: string }>(changes: { sale: string; to: string }[], appended: { sale: string; K: string }[], fails: F[]) {
+  const newFail = new Set([...changes.filter((c) => c.to === 'Gagal hantar'), ...appended.filter((a) => a.K === 'Gagal hantar')].map((x) => x.sale));
+  return {
+    fails: fails.filter((f) => newFail.has(f.sale)),
+    returns: [...changes.filter((c) => c.to === 'Return'), ...appended.filter((a) => a.K === 'Return')],
   };
-  let s = String(r.address_customer || '').toUpperCase().replace(/\r?\n+/g, ', ').replace(/\s+/g, ' ');
-  s = trimTail(s.replace(/\s*,[\s,]*/g, ', ').replace(/^[\s,]+/, ''));
-
-  const pc = String(r.postcode_customer || '').replace(/\D/g, '');
-  const city = String(r.city_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
-  const st = String(r.state_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
-  const aliases = STATE_ALIASES[st] || (st ? [st] : []);
-
-  const alt = aliases.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  // "PAHANG D.MAKMUR", "NEGERI SEMBILAN DARUL KHUSUS": the state's title is dropped.
-  if (alt) s = trimTail(s.replace(new RegExp(`(^|[^A-Z0-9])(${alt})[\\s,.]*(?:D(?:ARUL)?\\.?\\s*(?:MAKMUR|KHUSUS|AMAN|TAKZIM|TA'ZIM|RIDZUAN|NAIM|IMAN|EHSAN)|INDERA KAYANGAN)$`), '$1$2'));
-
-  // "... 81000 KULAI JOHOR 81000 JOHOR": the order form often repeats "postcode STATE" at the end.
-  if (pc && aliases.length) {
-    const m = new RegExp(`[\\s,.]+${pc},?\\s*(?:${alt})$`).exec(s);
-    if (m && lastWordIdx(s.slice(0, m.index), pc) >= 0) s = trimTail(s.slice(0, m.index));
-  }
-  const canon = STATE_ALIASES[st] ? st : ''; // full state name to write for a short alias
-  const join = (a: string, b: string) => (a ? a.replace(/[\s,]+$/, '') + ', ' + b : b);
-  // "KUALA TERENGGANU", "JALAN KUALA KEDAH": the state word ends a place name, it is not the state part.
-  const kualaBefore = (b: string) => /(^|[\s,])KUALA$/.test(b.replace(/\s+$/, ''));
-
-  // A "city" / "state" segment repeated later (often the address typed twice) is kept once, at the end.
-  const segs = s.split(', ');
-  const later = (i: number) => segs.slice(i + 1).map((x) => x.replace(/^\d{5}\s+/, ''));
-  s = segs.filter((seg, i) => !((seg === city || aliases.includes(seg)) && later(i).includes(seg))).join(', ');
-
-  // Postcode: present -> make sure ", " precedes it; missing -> insert before the city,
-  // else before a trailing state, else append.
-  let pIdx = pc ? lastWordIdx(s, pc) : -1;
-  if (pIdx < 0 && city) { const m = new RegExp(`(^|[^A-Z0-9])(\\d{5}) ${city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Z0-9])`).exec(s); if (m) pIdx = m.index + m[1].length; }
-  if (pIdx > 0) {
-    s = join(s.slice(0, pIdx), s.slice(pIdx));
-  } else if (pIdx < 0 && pc) {
-    const cIdx = city ? lastWordIdx(s, city) : -1;
-    const a = endAlias(s, aliases);
-    if (cIdx >= 0) s = join(s.slice(0, cIdx), pc + ' ' + s.slice(cIdx));
-    else if (a && !kualaBefore(s.slice(0, s.length - a.length))) s = join(join(s.slice(0, s.length - a.length), city ? `${pc} ${city}` : pc), a);
-    else s = join(s, city ? `${pc} ${city}` : pc);
-  }
-  // "17700, JELI" / "91207., TAWAU" -> "17700 JELI"
-  if (pc) s = s.replace(new RegExp(`(^|[^0-9])${pc}[.,]+\\s*(?=[A-Z])`), `$1${pc} `);
-
-  // A bare postcode (nothing or only the state after it) gets the city: moved from the end of the part
-  // before it ("TAMAN B KAJANG, 43000 SELANGOR" -> "TAMAN B, 43000 KAJANG, SELANGOR"), else added when the
-  // city is not in the address ("24000, TERENGGANU" -> "24000 KEMAMAN, TERENGGANU"). Clean city field only;
-  // never for the federal territories ("56000 KUALA LUMPUR" stays). Susu Ajwa regression 2026-12-06.
-  const cleanCity = !!city && !/\d/.test(city) && !aliases.includes(city) &&
-    !aliases.some((a) => { const i = lastWordIdx(city, a); return i >= 0 && !kualaBefore(city.slice(0, i)); });
-  if (pc && cleanCity && !['KUALA LUMPUR', 'PUTRAJAYA', 'LABUAN'].includes(canon || st)) {
-    const p = lastWordIdx(s, pc);
-    const after = p >= 0 ? s.slice(p + pc.length).replace(/^[\s,.]+/, '') : '';
-    if (p >= 0 && (!after || aliases.includes(after))) {
-      let head = s.slice(0, p).replace(/[\s,]+$/, '');
-      let town = city;
-      const moved = head.endsWith(city) && !isWordChar(head[head.length - city.length - 1]);
-      if (moved) {
-        head = head.slice(0, head.length - city.length).replace(/\s+$/, '');
-        // "PELABUHAN KLANG", "SG BULOH": a town prefix travels with the city
-        const pre = /(^|[\s,])((?:PELABUHAN|BANDAR|KUALA|SUNGAI|SG|BUKIT|BKT|BATU|PULAU|TANJUNG|TG|KOTA|TELUK|PASIR|AYER|AIR|SIMPANG|ALOR|LUBUK|PENGKALAN|PEKAN|PORT)\.?)$/.exec(head);
-        if (pre) { town = `${pre[2]} ${city}`; head = head.slice(0, head.length - pre[2].length); }
-        head = head.replace(/[\s,]+$/, '');
-      }
-      if (moved || lastWordIdx(s, city) < 0) s = `${head ? head + ', ' : ''}${pc} ${town}${after ? ', ' + after : ''}`;
-    }
-  }
-
-  // State: always the last part, as ", STATE" (full name). Not split off when it is the city itself
-  // right after the postcode ("56000 KUALA LUMPUR"); appended after a KUALA place name.
-  if (aliases.length) {
-    const p2 = pc ? lastWordIdx(s, pc) : -1;
-    const tail = p2 >= 0 ? s.slice(p2) : s;
-    const a = aliases.some((x) => lastWordIdx(tail, x) >= 0) ? endAlias(s, aliases) : undefined;
-    if (a) {
-      const before = s.slice(0, s.length - a.length).replace(/\s+$/, '');
-      const full = canon || a;
-      if (kualaBefore(before)) s = `${s}, ${full}`;
-      else if (!before) s = full;
-      else if (before.endsWith(',') || (pc && before.endsWith(pc))) s = `${before} ${full}`;
-      else s = `${before}, ${full}`;
-    } else if (!aliases.some((x) => lastWordIdx(tail, x) >= 0)) {
-      s = join(s, st);
-    }
-  }
-  return s;
 }
 
+// One line per ParcelDaily remit batch (same remit time = one bank credit).
+export function remitGroups(remits: { at: string; jualan: number }[]) {
+  const m = new Map<string, { at: string; n: number; total: number }>();
+  for (const r of remits) { const b = m.get(r.at) || { at: r.at, n: 0, total: 0 }; b.n++; b.total += Number(r.jualan) || 0; m.set(r.at, b); }
+  return [...m.values()];
+}

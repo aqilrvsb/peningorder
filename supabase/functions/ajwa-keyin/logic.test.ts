@@ -1,7 +1,13 @@
 // Run: node --test supabase/functions/ajwa-keyin/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress, tierOk, saveForm, dupeHits, bzProducts, notaMix, a5Track, poDupe } from './logic.ts';
+import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress as bzAddr, makeGaz, tierOk, saveForm, dupeHits, bzProducts, notaMix, a5Track, poDupe } from './logic.ts';
+import type { AddrRow } from './logic.ts';
+import fs from 'node:fs';
+// The address tidy runs with the postcode table in production (my_postcodes = this public dataset).
+const G = JSON.parse(fs.readFileSync(new URL('../../data/malaysia-postcodes.json', import.meta.url), 'utf8'));
+const gaz = makeGaz(G.state.flatMap((s: any) => s.city.flatMap((c: any) => c.postcode.map((p: string) => ({ postcode: p, town: c.name, state: s.name })))));
+const bzAddress = (r: AddrRow) => bzAddr(r, gaz);
 
 const A = '16573902', C = '16675224', D = '16675720', F = '16675227', K2 = '16573882', K2C = '16573885';
 
@@ -89,10 +95,10 @@ test('bzAddress: Susu Ajwa examples', () => {
     '23 TAMAN X, LORONG Y 3, JALAN KUALA KEDAH, 05400 ALOR SETAR, KEDAH');
   assert.equal(
     bzAddress({ address_customer: 'NO 1 BLOK Z X JALAN Y,31000 BATU GAJAH ,PERAK ', postcode_customer: '31000', city_customer: 'Batu Gajah', state_customer: 'PERAK' }),
-    'NO 1 BLOK Z X JALAN Y, 31000 BATU GAJAH, PERAK');
+    'NO 1 BLOK Z X, JALAN Y, 31000 BATU GAJAH, PERAK'); // R7
   assert.equal(
     bzAddress({ address_customer: 'PT 1 TAMAN X KAMPUNG Q 16450 KETEREH KELANTAN', postcode_customer: '16450', city_customer: 'Ketereh', state_customer: 'KELANTAN' }),
-    'PT 1 TAMAN X KAMPUNG Q, 16450 KETEREH, KELANTAN');
+    'PT 1 TAMAN X, KAMPUNG Q, 16450 KETEREH, KELANTAN'); // R7
   assert.equal(
     bzAddress({ address_customer: 'RESIDENSI X 1, L08-02, JALAN Y, BANDAR TUN RAZAK, 56000 KUALA LUMPUR', postcode_customer: '56000', city_customer: 'Kuala Lumpur', state_customer: 'KUALA LUMPUR' }),
     'RESIDENSI X 1, L08-02, JALAN Y, BANDAR TUN RAZAK, 56000 KUALA LUMPUR');
@@ -132,7 +138,7 @@ test('bzAddress: no comma between postcode and city', () => {
 test('bzAddress: a short state name at the end becomes the full state name', () => {
   assert.equal(
     bzAddress({ address_customer: 'KG A JALAN B 71150 LINGGI N SEMBILAN.', postcode_customer: '71150', city_customer: 'Linggi', state_customer: 'NEGERI SEMBILAN' }),
-    'KG A JALAN B, 71150 LINGGI, NEGERI SEMBILAN');
+    'KG A, JALAN B, 71150 LINGGI, NEGERI SEMBILAN'); // R7
   assert.equal(
     bzAddress({ address_customer: 'NO 3 JALAN C, 11900 BAYAN LEPAS, PENANG', postcode_customer: '11900', city_customer: 'Bayan Lepas', state_customer: 'PULAU PINANG' }),
     'NO 3 JALAN C, 11900 BAYAN LEPAS, PULAU PINANG');
@@ -273,13 +279,13 @@ test('notaMix: instructions are "extra" (held for the owner), empty is nothing',
 test('bzAddress: a repeated "postcode STATE" at the end is dropped (order form repeats it)', () => {
   assert.equal(
     bzAddress({ address_customer: 'NO 1 JALAN A 1/1 TAMAN B 81000 KULAI JOHOR 81000 JOHOR', postcode_customer: '81000', city_customer: 'KULAI JOHOR 81000 JOHOR', state_customer: 'JOHOR' }),
-    'NO 1 JALAN A 1/1 TAMAN B, 81000 KULAI, JOHOR');
+    'NO 1 JALAN A 1/1, TAMAN B, 81000 KULAI, JOHOR'); // R7
   assert.equal(
     bzAddress({ address_customer: 'KG A, TAMAN B, 06300 KUALA NERANG, KEDAH. 06300, KEDAH', postcode_customer: '06300', city_customer: 'KEDAH. 06300', state_customer: 'KEDAH' }),
     'KG A, TAMAN B, 06300 KUALA NERANG, KEDAH');
   assert.equal(
     bzAddress({ address_customer: '9 JLN 2 TAMAN C 14400 BKT MERTAJAM PENANG. 14400 PULAU PINANG', postcode_customer: '14400', city_customer: 'BKT MERTAJAM PENANG. 14400 PULAU PINANG', state_customer: 'PULAU PINANG' }),
-    '9 JLN 2 TAMAN C, 14400 BKT MERTAJAM, PULAU PINANG');
+    '9 JLN 2, TAMAN C, 14400 BUKIT MERTAJAM, PULAU PINANG'); // R5, R7
 });
 
 test('bzAddress: NS is Negeri Sembilan', () => {
@@ -324,7 +330,7 @@ test('bzAddress: a city ending the part before a bare postcode moves after it (S
     'NO 27 JALAN A, KG B, 42000 PELABUHAN KLANG, SELANGOR');
   assert.equal(
     bzAddress({ address_customer: 'LOT 3 KG A SG BULOH, 47000 SELANGOR', postcode_customer: '47000', city_customer: 'Buloh', state_customer: 'SELANGOR' }),
-    'LOT 3 KG A, 47000 SG BULOH, SELANGOR');
+    'LOT 3 KG A, 47000 SUNGAI BULOH, SELANGOR'); // R5
   // city inside the street part (not at its end) -> not moved, not repeated
   assert.equal(
     bzAddress({ address_customer: 'NO 1 JALAN KAJANG INDAH, TAMAN B, 43000 SELANGOR', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
@@ -344,11 +350,79 @@ test('bzAddress: "91207., TAWAU", a trailing "|" and a state honorific are tidie
     'NO 1, TAMAN A, 81900 KOTA TINGGI, JOHOR');
   assert.equal(
     bzAddress({ address_customer: 'NO 9., KG A. JALAN 5., 27600 RAUB., PAHANG D.MAKMUR', postcode_customer: '27600', city_customer: 'Raub', state_customer: 'PAHANG' }),
-    'NO 9., KG A. JALAN 5., 27600 RAUB., PAHANG');
+    'NO 9, KG A, JALAN 5, 27600 RAUB, PAHANG'); // R8
   assert.equal(
     bzAddress({ address_customer: 'NO. 83, KG A, 72120 BANDAR SRI JEMPOL NEGERI SEMBILAN DARUL KHUSUS', postcode_customer: '72120', city_customer: 'Bandar Sri Jempol', state_customer: 'NEGERI SEMBILAN' }),
     'NO. 83, KG A, 72120 BANDAR SRI JEMPOL, NEGERI SEMBILAN');
   assert.equal(
     bzAddress({ address_customer: 'NO 4, TAMAN A, 43000 KAJANG, SELANGOR DARUL EHSAN.', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
     'NO 4, TAMAN A, 43000 KAJANG, SELANGOR');
+});
+
+test('bzAddress: "NO,20 LORONG,17" -> "NO 20, LORONG 17," (Susu Ajwa: number belongs to its word)', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO,20 LORONG,17 TAMAN MEWAH KAMUNTING', postcode_customer: '34600', city_customer: 'TAIPING', state_customer: 'PERAK' }),
+    'NO 20, LORONG 17, TAMAN MEWAH, 34600 KAMUNTING, PERAK'); // R4: 34600 is KAMUNTING
+  assert.equal(
+    bzAddress({ address_customer: 'LOT,12A JALAN,5/2 KG B', postcode_customer: '16450', city_customer: 'KETEREH', state_customer: 'KELANTAN' }),
+    'LOT 12A, JALAN 5/2, KG B, 16450 KETEREH, KELANTAN');
+  assert.equal( // no number after the comma: untouched
+    bzAddress({ address_customer: 'NO 9, JALAN, TAMAN B', postcode_customer: '43000', city_customer: 'KAJANG', state_customer: 'SELANGOR' }),
+    'NO 9, JALAN, TAMAN B, 43000 KAJANG, SELANGOR');
+});
+
+// ---- Dupe scope by pack (Susu Ajwa 2026-12-06 (a)) — fake phones/ids ----
+import { bzMix, samePack, splitDupes } from './logic.ts';
+const bzo = (o: Partial<import('./logic.ts').BzOrder>) => ({ id: '1', customername: 'X', hpno: '0123000001', transactiondate: '05/12/2026 10:00 AM', trackingno: '', productid: '', productid2: '0', productname: '', createdbypenggunaid: 'AGENT1', noteonawb: '', ...o });
+
+test('bzMix: AWB note first, then our combo table, then other agents\' product names', () => {
+  assert.deepEqual(bzMix(bzo({ productid: F, noteonawb: '4susu 2coco' })), { susu: 4, coco: 2 });
+  assert.deepEqual(bzMix(bzo({ productid: D, productid2: K2C })), { susu: 6, coco: 2 });
+  assert.deepEqual(bzMix(bzo({ productid: A })), { susu: 4, coco: 0 });
+  assert.deepEqual(bzMix(bzo({ productid: '999', productname: '(AT-K5) 5 SUSU + 1 SUSU' })), { susu: 6, coco: 0 });
+  assert.deepEqual(bzMix(bzo({ productid: '999', productname: '(AT-K3) 3 COCO + 1 SUSU' })), { susu: 1, coco: 3 });
+  assert.deepEqual(bzMix(bzo({ productid: '999', productname: 'COMBO B - 1 SUSU + 2 COCO' })), { susu: 1, coco: 2 });
+  assert.deepEqual(bzMix(bzo({ productid: '999', productname: 'SK AJWA TALBINAH 4 KOTAK' })), { susu: 4, coco: 0 });
+  assert.deepEqual(bzMix(bzo({ productid: '999', productname: 'COCO AJWA TALBINAH 2 KOTAK' })), { susu: 0, coco: 2 });
+  assert.equal(bzMix(bzo({ productid: '999', productname: 'PRODUK LAIN' })), null);
+  assert.deepEqual(bzMix(bzo({ productid: F })), { susu: 3, coco: 3 }); // combo table: F with no note = 3/3
+  assert.equal(bzMix(bzo({ productid: F, productid2: K2 })), null); // F+K2 is only keyed with a note -> unknown
+});
+
+test('samePack: same product ids or same total mix; unknown counts as same', () => {
+  assert.equal(samePack({ products: [D, K2C], mix: { susu: 6, coco: 2 } }, { products: [K2C, D], mix: null }), true);
+  assert.equal(samePack({ products: [A], mix: { susu: 4, coco: 0 } }, { products: ['999'], mix: { susu: 4, coco: 0 } }), true);
+  assert.equal(samePack({ products: [A], mix: { susu: 4, coco: 0 } }, { products: [D], mix: { susu: 6, coco: 0 } }), false);
+  assert.equal(samePack({ products: [A], mix: { susu: 4, coco: 0 } }, { products: ['999'], mix: null }), true);
+});
+
+test('splitDupes: Bizapp 7 days -> same pack holds, other pack is a repeat customer; older history ignored', () => {
+  const now = new Date('2026-12-06T04:00:00Z');
+  const mine = { products: [A], mix: { susu: 4, coco: 0 } };
+  const list = [
+    bzo({ id: '11', productid: A, transactiondate: '04/12/2026 10:00 AM' }),
+    bzo({ id: '12', productid: D, transactiondate: '03/12/2026 10:00 AM' }),
+    bzo({ id: '13', productid: A, transactiondate: '20/11/2026 10:00 AM' }),
+    bzo({ id: '14', productid: A, hpno: '0199000002' }),
+  ];
+  const r = splitDupes(list, '60123000001', mine, now);
+  assert.deepEqual(r.same.map((o) => o.id), ['11']);
+  assert.deepEqual(r.other.map((o) => o.id), ['12']);
+});
+
+import { poDupes } from './logic.ts';
+test('poDupes: PeningOrder 7 days -> same pack holds; other pack is a repeat; same run + other pack + same address holds', () => {
+  const now = new Date('2026-12-06T04:00:00Z');
+  const k = (sale: string, products: string[], mix: any, at: string, extra: any = {}) => ({ phone: '60123000001', sale, at, pack: { products, mix }, bizId: '9' + sale.slice(-2), bundle: 'B', ...extra });
+  const mine = { products: [A], mix: { susu: 4, coco: 0 }, address: 'NO 1 JALAN X, 43000 KAJANG, SELANGOR' };
+  assert.equal(poDupes('60123000001', [k('ON-01', [A], { susu: 4, coco: 0 }, '2026-12-04T00:00:00Z')], mine, now).hold?.sale, 'ON-01');
+  const r = poDupes('60123000001', [k('ON-02', [D], { susu: 6, coco: 0 }, '2026-12-04T00:00:00Z'), k('ON-03', [A], { susu: 4, coco: 0 }, '2026-11-20T00:00:00Z')], mine, now);
+  assert.equal(r.hold, null);
+  assert.deepEqual(r.repeat.map((x) => x.sale), ['ON-02']);
+  const sameAddr = poDupes('60123000001', [k('ON-04', [D], { susu: 6, coco: 0 }, '2026-12-06T03:00:00Z', { thisRun: true, address: 'NO 1 JALAN X, 43000 KAJANG, SELANGOR' })], mine, now);
+  assert.equal(sameAddr.hold?.sale, 'ON-04');
+  const otherAddr = poDupes('60123000001', [k('ON-05', [D], { susu: 6, coco: 0 }, '2026-12-06T03:00:00Z', { thisRun: true, address: 'NO 9 JALAN Y, 43000 KAJANG, SELANGOR' })], mine, now);
+  assert.equal(otherAddr.hold, null);
+  assert.deepEqual(otherAddr.repeat.map((x) => x.sale), ['ON-05']);
+  assert.equal(poDupes('60199000009', [k('ON-06', [A], { susu: 4, coco: 0 }, '2026-12-05T00:00:00Z')], mine, now).hold, null);
 });
