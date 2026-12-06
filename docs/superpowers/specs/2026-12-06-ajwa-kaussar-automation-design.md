@@ -1,6 +1,6 @@
 # AJWA key-in + AL KAUSSAR sheet automation — design
 
-Date: 2026-12-06 · Size: project · Status: awaiting owner approval
+Date: 2026-12-06 · Size: project · Status: approved by owner 2026-12-06 (CASH: key in directly, no receipt check)
 Source of rules: `E:\Project\Project-SusuAjwa\kerja\PROCESS_RUNBOOK.md` (Parts A, B, C). This design turns that
 runbook into PeningOrder edge functions + pg_cron so no one has to type "process".
 
@@ -21,7 +21,7 @@ Sheet. Goal: PeningOrder does it on a schedule; the owner only decides the held 
   RANDOMBATCHSUBMISSION `<pid>_<rand>`, TOKEN; all other fields empty/0 as captured.
 - Product data: `TRACK_GET_PRODUCT_INFO` (pid, productid, TOKEN) → agentprice + weight. Today: COMBO A/C 61/800, COMBO D/F 91/1900, AT-K2 / AT-K2-COCO 31/400.
 - Pending list: `TRACK_LIST_PENDINGTRACKINGNO_1000RECORDS`; done list by keyword: `TRACK_LIST_DONETRACKINGNO_BYKEYWORD` (dupe check, HQ tracking).
-- KAUSSAR sheet `1NzczfMZzUDHHkHNNX_LncT5TkCTI844Qt4RL2WWEzvo` tab "2026" is editable by link; the robot needs a Google identity.
+- KAUSSAR sheet `1NzczfMZzUDHHkHNNX_LncT5TkCTI844Qt4RL2WWEzvo` tab "2026" is a Sheets Table "TRACKING ORDER" (header row 6); box formulas use open ranges (E7:E); locale en_US; old dates are a mix of text and wrongly-parsed dates, so the robot writes text.
 
 ## Approaches
 | | Approach | Trade-off |
@@ -33,7 +33,7 @@ Sheet. Goal: PeningOrder does it on a schedule; the owner only decides the held 
 ### 1. `ajwa-keyin` (pg_cron every 5 h)
 - Picks AJWA orders of owner 95f2d1be…: `delivery_status='Pending'`, no tracking, `pospada_date is null`, not yet keyed.
 - Mapping bundle → Bizapp products + AWB note = runbook A2 table, from the bundle name's box counts (ASLI/ORIGINAL = susu, COKLAT = coco). Price = total_sale exactly.
-- **Held, never keyed, listed in the WhatsApp report:** unknown mix, RM0, same pack for the same phone by another agent recently (dupe), CASH until the owner approves the receipt (see 4), name/phone already in the Bizapp pending list.
+- **Held, never keyed, listed in the WhatsApp report:** unknown mix, RM0, same pack for the same phone by another agent recently (dupe), name/phone already in the Bizapp pending list. CASH orders are keyed directly (jenis POS) — owner 2026-12-06: "anggap sahaja cash, tak perlu baca".
 - Duplicate-safety: lock the order row before the save call; after save find the Bizapp # in the pending list by name + phone; a save with an unclear result is never retried automatically — it is held for the owner.
 - After a key-in (runbook A4): Shipped, date_processed today, seos "Dah key in Bizapp #id - tunggu tracking HQ"; Bizapp # stored in a new column.
 - Every run also does A5: keyed orders without tracking → look up HQ tracking in Bizapp → write tracking_number (then `jnt-track-sync` takes over).
@@ -47,12 +47,33 @@ Sheet. Goal: PeningOrder does it on a schedule; the owner only decides the held 
 ### 3. Report
 One WhatsApp to the owner per run (PeningBot gateway): holds needing a decision, call list, keyed table, remit batch, new sheet rows, HQ issues. Format = runbook Part C.
 
-### 4. CASH receipts (owner decides: a or b)
-- (a) recommended: CASH AJWA orders show a "Resit OK → Key-in" button in PeningOrder; tapping it keys that order in at once.
-- (b) AI reads the receipt (amount = total_sale, payee KDV HOLDING) and only holds mismatches.
+### 4. CASH receipts
+Decided 2026-12-06: no receipt check. CASH = jenis POS, keyed like any other order.
+
+## Google identity (changed 2026-12-06 during build)
+Google Cloud console is blocked for the owner's Google account until 2-step verification is on, so there is no service account. Instead:
+- A standalone **Apps Script web app**, "PeningOrder - Kaussar Sheet Proxy", runs as the owner's Google account. It holds the Sheets scope only.
+- It is a guarded proxy:
+  - every call needs a shared secret
+  - it writes only rows ≥ 7 and columns A–M, so never the box rows 1–6 or Finance N / O
+  - values are RAW, so text stays text
+  - new rows are appended **inside** the Sheets Table "TRACKING ORDER" (Sheets API `appendCells` with tableId), so the shared filter covers them
+- `target:"test"` points it at a private copy of the sheet, used for end-to-end tests.
+
+## Rules added from the Susu Ajwa session (2026-12-06)
+- Dupe: search the phone without 60/0. Hold if another agent keyed it within 7 days, or our own USERAJWA order has the same phone and the same products within 7 days.
+- Price tiers: RM100 = 4, RM150 = 6, RM200 = 8 boxes. Anything else, or RM0, is held.
+- Address format: see plan Global Constraints. Bizapp # is matched by phone and name, then re-checked once HQ tracks.
+- A key-in snapshot is kept, so a bundle or price change after key-in is flagged at the top of the report.
+- KAUSSAR:
+  - J = "Diambil J&T - hub X" after pickup.
+  - After a failed attempt, K stays "Gagal hantar" until Sampai/Return.
+  - Already-final rows keep their old-format J.
+  - B is filled only when blank, and A is never rewritten.
+  - CASH rows get ✔ CASH + "Rujuk Resit" from the moment they are added.
 
 ## Secrets
-Bizapp user/password and the Google service-account key live only in Supabase edge-function secrets — never in code, files or memory.
+Bizapp user/password and the sheet-proxy URL + secret live only in `platform_secrets` (RLS, superadmin-only, the same place as the gateway and Meta tokens) — never in code, files, git or memory.
 
 ## Left to the builder
 Exact column names, report wording, retry/back-off timings, sheet-row append position (below last data row).
