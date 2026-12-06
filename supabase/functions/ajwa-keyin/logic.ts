@@ -60,6 +60,31 @@ export function planCombo(mix: Mix): Plan | null {
   return { products: [...row[0]], note };
 }
 
+// nota_staff -> the mix written there (runbook notation SK = susu, EC = coco; also ORI/ORIGINAL/CHOCO/
+// COKLAT). extra = the note says anything else (an instruction, a date...) -> the owner must read it.
+const NOTA_SUSU = new Set(['SK', 'SUSU', 'ORI', 'ORIGINAL', 'ASLI']);
+const NOTA_COCO = new Set(['EC', 'COCO', 'CHOCO', 'CHOC', 'COKLAT', 'COKELAT', 'CHOCOLATE']);
+const NOTA_SKIP = new Set(['KOTAK', 'KTK', 'BOX', 'DAN']);
+export function notaMix(nota: string | null | undefined): { mix: Mix | null; extra: boolean } {
+  const toks = String(nota ?? '').toUpperCase().replace(/(\d)([A-Z])/g, '$1 $2').replace(/([A-Z])(\d)/g, '$1 $2')
+    .split(/[^A-Z0-9]+/).filter((t) => t && !NOTA_SKIP.has(t));
+  const flav = (w: string | undefined) => (!w ? '' : NOTA_SUSU.has(w) ? 's' : NOTA_COCO.has(w) ? 'c' : '');
+  const isN = (w: string | undefined) => !!w && /^\d+$/.test(w);
+  const mix: Mix = { susu: 0, coco: 0 };
+  const seen = new Set<string>();
+  let extra = false;
+  for (let i = 0; i < toks.length; i++) {
+    let f = '', n = 0;
+    if (isN(toks[i]) && flav(toks[i + 1])) { n = Number(toks[i]); f = flav(toks[i + 1]); }
+    else if (flav(toks[i]) && isN(toks[i + 1])) { n = Number(toks[i + 1]); f = flav(toks[i]); }
+    if (!f || seen.has(f)) { extra = true; continue; }
+    seen.add(f);
+    if (f === 's') mix.susu = n; else mix.coco = n;
+    i++;
+  }
+  return { mix: seen.size ? mix : null, extra };
+}
+
 const TIER: Record<number, number> = { 4: 100, 6: 150, 8: 200 };
 export function tierOk(mix: Mix, price: number): boolean {
   const want = TIER[mix.susu + mix.coco];
@@ -85,7 +110,7 @@ export function phoneKey(s: string): string {
 const STATE_ALIASES: Record<string, string[]> = {
   'PULAU PINANG': ['PULAU PINANG', 'P. PINANG', 'P.PINANG', 'PENANG'],
   'KUALA LUMPUR': ['WILAYAH PERSEKUTUAN KUALA LUMPUR', 'W.P. KUALA LUMPUR', 'WP KUALA LUMPUR', 'KUALA LUMPUR'],
-  'NEGERI SEMBILAN': ['NEGERI SEMBILAN', 'N. SEMBILAN', 'N.SEMBILAN', 'N SEMBILAN'],
+  'NEGERI SEMBILAN': ['NEGERI SEMBILAN', 'N. SEMBILAN', 'N.SEMBILAN', 'N SEMBILAN', 'NS'],
   'MELAKA': ['MELAKA', 'MALACCA'],
   'TERENGGANU': ['TERENGGANU', 'TRENGGANU'],
   'PUTRAJAYA': ['WP PUTRAJAYA', 'PUTRAJAYA'],
@@ -108,17 +133,37 @@ const endAlias = (s: string, aliases: string[]) => aliases.find((a) => s.endsWit
 // One uppercase line "street..., POSTCODE CITY, STATE". Keeps all content; adds postcode/city/state
 // only when missing (Susu Ajwa 2026-12-06). Also used for the KAUSSAR sheet column H.
 export function bzAddress(r: AddrRow): string {
+  const trimTail = (x: string) => {
+    let prev = '';
+    while (prev !== x) { prev = x; x = x.replace(/[\s,.|]+$/, '').replace(/(,\s*|\s+)MALAYSIA$/, ''); }
+    return x === 'MALAYSIA' ? '' : x;
+  };
   let s = String(r.address_customer || '').toUpperCase().replace(/\r?\n+/g, ', ').replace(/\s+/g, ' ');
-  s = s.replace(/\s*,[\s,]*/g, ', ').replace(/^[\s,]+/, '');
-  let prev = '';
-  while (prev !== s) { prev = s; s = s.replace(/[\s,.]+$/, '').replace(/(,\s*|\s+)MALAYSIA$/, ''); }
-  if (s === 'MALAYSIA') s = '';
+  s = trimTail(s.replace(/\s*,[\s,]*/g, ', ').replace(/^[\s,]+/, ''));
 
   const pc = String(r.postcode_customer || '').replace(/\D/g, '');
   const city = String(r.city_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
   const st = String(r.state_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
   const aliases = STATE_ALIASES[st] || (st ? [st] : []);
+
+  const alt = aliases.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // "PAHANG D.MAKMUR", "NEGERI SEMBILAN DARUL KHUSUS": the state's title is dropped.
+  if (alt) s = trimTail(s.replace(new RegExp(`(^|[^A-Z0-9])(${alt})[\\s,.]*(?:D(?:ARUL)?\\.?\\s*(?:MAKMUR|KHUSUS|AMAN|TAKZIM|TA'ZIM|RIDZUAN|NAIM|IMAN|EHSAN)|INDERA KAYANGAN)$`), '$1$2'));
+
+  // "... 81000 KULAI JOHOR 81000 JOHOR": the order form often repeats "postcode STATE" at the end.
+  if (pc && aliases.length) {
+    const m = new RegExp(`[\\s,.]+${pc},?\\s*(?:${alt})$`).exec(s);
+    if (m && lastWordIdx(s.slice(0, m.index), pc) >= 0) s = trimTail(s.slice(0, m.index));
+  }
+  const canon = STATE_ALIASES[st] ? st : ''; // full state name to write for a short alias
   const join = (a: string, b: string) => (a ? a.replace(/[\s,]+$/, '') + ', ' + b : b);
+  // "KUALA TERENGGANU", "JALAN KUALA KEDAH": the state word ends a place name, it is not the state part.
+  const kualaBefore = (b: string) => /(^|[\s,])KUALA$/.test(b.replace(/\s+$/, ''));
+
+  // A "city" / "state" segment repeated later (often the address typed twice) is kept once, at the end.
+  const segs = s.split(', ');
+  const later = (i: number) => segs.slice(i + 1).map((x) => x.replace(/^\d{5}\s+/, ''));
+  s = segs.filter((seg, i) => !((seg === city || aliases.includes(seg)) && later(i).includes(seg))).join(', ');
 
   // Postcode: present -> make sure ", " precedes it; missing -> insert before the city,
   // else before a trailing state, else append.
@@ -130,24 +175,50 @@ export function bzAddress(r: AddrRow): string {
     const cIdx = city ? lastWordIdx(s, city) : -1;
     const a = endAlias(s, aliases);
     if (cIdx >= 0) s = join(s.slice(0, cIdx), pc + ' ' + s.slice(cIdx));
-    else if (a) s = join(join(s.slice(0, s.length - a.length), city ? `${pc} ${city}` : pc), a);
+    else if (a && !kualaBefore(s.slice(0, s.length - a.length))) s = join(join(s.slice(0, s.length - a.length), city ? `${pc} ${city}` : pc), a);
     else s = join(s, city ? `${pc} ${city}` : pc);
   }
+  // "17700, JELI" / "91207., TAWAU" -> "17700 JELI"
+  if (pc) s = s.replace(new RegExp(`(^|[^0-9])${pc}[.,]+\\s*(?=[A-Z])`), `$1${pc} `);
 
-  // State: present after the postcode -> make sure a trailing state has ", " before it
-  // (unless it is the tail of the city name, or the city itself right after the postcode).
+  // A bare postcode (nothing or only the state after it) gets the city: moved from the end of the part
+  // before it ("TAMAN B KAJANG, 43000 SELANGOR" -> "TAMAN B, 43000 KAJANG, SELANGOR"), else added when the
+  // city is not in the address ("24000, TERENGGANU" -> "24000 KEMAMAN, TERENGGANU"). Clean city field only;
+  // never for the federal territories ("56000 KUALA LUMPUR" stays). Susu Ajwa regression 2026-12-06.
+  const cleanCity = !!city && !/\d/.test(city) && !aliases.includes(city) &&
+    !aliases.some((a) => { const i = lastWordIdx(city, a); return i >= 0 && !kualaBefore(city.slice(0, i)); });
+  if (pc && cleanCity && !['KUALA LUMPUR', 'PUTRAJAYA', 'LABUAN'].includes(canon || st)) {
+    const p = lastWordIdx(s, pc);
+    const after = p >= 0 ? s.slice(p + pc.length).replace(/^[\s,.]+/, '') : '';
+    if (p >= 0 && (!after || aliases.includes(after))) {
+      let head = s.slice(0, p).replace(/[\s,]+$/, '');
+      let town = city;
+      const moved = head.endsWith(city) && !isWordChar(head[head.length - city.length - 1]);
+      if (moved) {
+        head = head.slice(0, head.length - city.length).replace(/\s+$/, '');
+        // "PELABUHAN KLANG", "SG BULOH": a town prefix travels with the city
+        const pre = /(^|[\s,])((?:PELABUHAN|BANDAR|KUALA|SUNGAI|SG|BUKIT|BKT|BATU|PULAU|TANJUNG|TG|KOTA|TELUK|PASIR|AYER|AIR|SIMPANG|ALOR|LUBUK|PENGKALAN|PEKAN|PORT)\.?)$/.exec(head);
+        if (pre) { town = `${pre[2]} ${city}`; head = head.slice(0, head.length - pre[2].length); }
+        head = head.replace(/[\s,]+$/, '');
+      }
+      if (moved || lastWordIdx(s, city) < 0) s = `${head ? head + ', ' : ''}${pc} ${town}${after ? ', ' + after : ''}`;
+    }
+  }
+
+  // State: always the last part, as ", STATE" (full name). Not split off when it is the city itself
+  // right after the postcode ("56000 KUALA LUMPUR"); appended after a KUALA place name.
   if (aliases.length) {
     const p2 = pc ? lastWordIdx(s, pc) : -1;
     const tail = p2 >= 0 ? s.slice(p2) : s;
-    if (aliases.some((a) => lastWordIdx(tail, a) >= 0)) {
-      const a = endAlias(s, aliases);
-      if (a) {
-        const before = s.slice(0, s.length - a.length).replace(/\s+$/, '');
-        const cityTail = city && city !== a && city.endsWith(' ' + a) && s.endsWith(city);
-        const afterPostcode = pc && before.endsWith(pc);
-        if (before && !before.endsWith(',') && !cityTail && !afterPostcode) s = before + ', ' + a;
-      }
-    } else {
+    const a = aliases.some((x) => lastWordIdx(tail, x) >= 0) ? endAlias(s, aliases) : undefined;
+    if (a) {
+      const before = s.slice(0, s.length - a.length).replace(/\s+$/, '');
+      const full = canon || a;
+      if (kualaBefore(before)) s = `${s}, ${full}`;
+      else if (!before) s = full;
+      else if (before.endsWith(',') || (pc && before.endsWith(pc))) s = `${before} ${full}`;
+      else s = `${before}, ${full}`;
+    } else if (!aliases.some((x) => lastWordIdx(tail, x) >= 0)) {
       s = join(s, st);
     }
   }
@@ -188,6 +259,11 @@ export function bzTime(s: string): number | null {
   return Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]), h - 8, Number(m[5] || 0));
 }
 
+// Product ids of a Bizapp list item. Bizapp sends productid2 "0" when there is no second product.
+export function bzProducts(o: { productid?: string; productid2?: string }): string[] {
+  return [o.productid, o.productid2].map((x) => String(x ?? '').trim()).filter((x) => x && x !== '0');
+}
+
 const DUPE_DAYS = 7;
 // Done-list orders that block a key-in: same phone within 7 days, by another agent (any pack),
 // or by us (USERAJWA) with the same products. An unreadable date counts as recent (hold, never guess).
@@ -199,6 +275,6 @@ export function dupeHits(list: BzOrder[], phone: string, products: string[], now
     const t = bzTime(o.transactiondate);
     if (t !== null && now.getTime() - t > DUPE_DAYS * 86400000) return false;
     if (o.createdbypenggunaid !== OWN_AGENT) return true;
-    return [o.productid, o.productid2].filter(Boolean).sort().join(',') === want;
+    return bzProducts(o).sort().join(',') === want;
   });
 }

@@ -111,7 +111,7 @@ export const sheetAddress = (r: AddrRow) => bzAddress(r);
 const STATE_ALIASES: Record<string, string[]> = {
   'PULAU PINANG': ['PULAU PINANG', 'P. PINANG', 'P.PINANG', 'PENANG'],
   'KUALA LUMPUR': ['WILAYAH PERSEKUTUAN KUALA LUMPUR', 'W.P. KUALA LUMPUR', 'WP KUALA LUMPUR', 'KUALA LUMPUR'],
-  'NEGERI SEMBILAN': ['NEGERI SEMBILAN', 'N. SEMBILAN', 'N.SEMBILAN', 'N SEMBILAN'],
+  'NEGERI SEMBILAN': ['NEGERI SEMBILAN', 'N. SEMBILAN', 'N.SEMBILAN', 'N SEMBILAN', 'NS'],
   'MELAKA': ['MELAKA', 'MALACCA'],
   'TERENGGANU': ['TERENGGANU', 'TRENGGANU'],
   'PUTRAJAYA': ['WP PUTRAJAYA', 'PUTRAJAYA'],
@@ -134,17 +134,37 @@ const endAlias = (s: string, aliases: string[]) => aliases.find((a) => s.endsWit
 // One uppercase line "street..., POSTCODE CITY, STATE". Keeps all content; adds postcode/city/state
 // only when missing (Susu Ajwa 2026-12-06). Also used for the KAUSSAR sheet column H.
 function bzAddress(r: AddrRow): string {
+  const trimTail = (x: string) => {
+    let prev = '';
+    while (prev !== x) { prev = x; x = x.replace(/[\s,.|]+$/, '').replace(/(,\s*|\s+)MALAYSIA$/, ''); }
+    return x === 'MALAYSIA' ? '' : x;
+  };
   let s = String(r.address_customer || '').toUpperCase().replace(/\r?\n+/g, ', ').replace(/\s+/g, ' ');
-  s = s.replace(/\s*,[\s,]*/g, ', ').replace(/^[\s,]+/, '');
-  let prev = '';
-  while (prev !== s) { prev = s; s = s.replace(/[\s,.]+$/, '').replace(/(,\s*|\s+)MALAYSIA$/, ''); }
-  if (s === 'MALAYSIA') s = '';
+  s = trimTail(s.replace(/\s*,[\s,]*/g, ', ').replace(/^[\s,]+/, ''));
 
   const pc = String(r.postcode_customer || '').replace(/\D/g, '');
   const city = String(r.city_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
   const st = String(r.state_customer || '').toUpperCase().replace(/\s+/g, ' ').trim();
   const aliases = STATE_ALIASES[st] || (st ? [st] : []);
+
+  const alt = aliases.map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // "PAHANG D.MAKMUR", "NEGERI SEMBILAN DARUL KHUSUS": the state's title is dropped.
+  if (alt) s = trimTail(s.replace(new RegExp(`(^|[^A-Z0-9])(${alt})[\\s,.]*(?:D(?:ARUL)?\\.?\\s*(?:MAKMUR|KHUSUS|AMAN|TAKZIM|TA'ZIM|RIDZUAN|NAIM|IMAN|EHSAN)|INDERA KAYANGAN)$`), '$1$2'));
+
+  // "... 81000 KULAI JOHOR 81000 JOHOR": the order form often repeats "postcode STATE" at the end.
+  if (pc && aliases.length) {
+    const m = new RegExp(`[\\s,.]+${pc},?\\s*(?:${alt})$`).exec(s);
+    if (m && lastWordIdx(s.slice(0, m.index), pc) >= 0) s = trimTail(s.slice(0, m.index));
+  }
+  const canon = STATE_ALIASES[st] ? st : ''; // full state name to write for a short alias
   const join = (a: string, b: string) => (a ? a.replace(/[\s,]+$/, '') + ', ' + b : b);
+  // "KUALA TERENGGANU", "JALAN KUALA KEDAH": the state word ends a place name, it is not the state part.
+  const kualaBefore = (b: string) => /(^|[\s,])KUALA$/.test(b.replace(/\s+$/, ''));
+
+  // A "city" / "state" segment repeated later (often the address typed twice) is kept once, at the end.
+  const segs = s.split(', ');
+  const later = (i: number) => segs.slice(i + 1).map((x) => x.replace(/^\d{5}\s+/, ''));
+  s = segs.filter((seg, i) => !((seg === city || aliases.includes(seg)) && later(i).includes(seg))).join(', ');
 
   // Postcode: present -> make sure ", " precedes it; missing -> insert before the city,
   // else before a trailing state, else append.
@@ -156,24 +176,50 @@ function bzAddress(r: AddrRow): string {
     const cIdx = city ? lastWordIdx(s, city) : -1;
     const a = endAlias(s, aliases);
     if (cIdx >= 0) s = join(s.slice(0, cIdx), pc + ' ' + s.slice(cIdx));
-    else if (a) s = join(join(s.slice(0, s.length - a.length), city ? `${pc} ${city}` : pc), a);
+    else if (a && !kualaBefore(s.slice(0, s.length - a.length))) s = join(join(s.slice(0, s.length - a.length), city ? `${pc} ${city}` : pc), a);
     else s = join(s, city ? `${pc} ${city}` : pc);
   }
+  // "17700, JELI" / "91207., TAWAU" -> "17700 JELI"
+  if (pc) s = s.replace(new RegExp(`(^|[^0-9])${pc}[.,]+\\s*(?=[A-Z])`), `$1${pc} `);
 
-  // State: present after the postcode -> make sure a trailing state has ", " before it
-  // (unless it is the tail of the city name, or the city itself right after the postcode).
+  // A bare postcode (nothing or only the state after it) gets the city: moved from the end of the part
+  // before it ("TAMAN B KAJANG, 43000 SELANGOR" -> "TAMAN B, 43000 KAJANG, SELANGOR"), else added when the
+  // city is not in the address ("24000, TERENGGANU" -> "24000 KEMAMAN, TERENGGANU"). Clean city field only;
+  // never for the federal territories ("56000 KUALA LUMPUR" stays). Susu Ajwa regression 2026-12-06.
+  const cleanCity = !!city && !/\d/.test(city) && !aliases.includes(city) &&
+    !aliases.some((a) => { const i = lastWordIdx(city, a); return i >= 0 && !kualaBefore(city.slice(0, i)); });
+  if (pc && cleanCity && !['KUALA LUMPUR', 'PUTRAJAYA', 'LABUAN'].includes(canon || st)) {
+    const p = lastWordIdx(s, pc);
+    const after = p >= 0 ? s.slice(p + pc.length).replace(/^[\s,.]+/, '') : '';
+    if (p >= 0 && (!after || aliases.includes(after))) {
+      let head = s.slice(0, p).replace(/[\s,]+$/, '');
+      let town = city;
+      const moved = head.endsWith(city) && !isWordChar(head[head.length - city.length - 1]);
+      if (moved) {
+        head = head.slice(0, head.length - city.length).replace(/\s+$/, '');
+        // "PELABUHAN KLANG", "SG BULOH": a town prefix travels with the city
+        const pre = /(^|[\s,])((?:PELABUHAN|BANDAR|KUALA|SUNGAI|SG|BUKIT|BKT|BATU|PULAU|TANJUNG|TG|KOTA|TELUK|PASIR|AYER|AIR|SIMPANG|ALOR|LUBUK|PENGKALAN|PEKAN|PORT)\.?)$/.exec(head);
+        if (pre) { town = `${pre[2]} ${city}`; head = head.slice(0, head.length - pre[2].length); }
+        head = head.replace(/[\s,]+$/, '');
+      }
+      if (moved || lastWordIdx(s, city) < 0) s = `${head ? head + ', ' : ''}${pc} ${town}${after ? ', ' + after : ''}`;
+    }
+  }
+
+  // State: always the last part, as ", STATE" (full name). Not split off when it is the city itself
+  // right after the postcode ("56000 KUALA LUMPUR"); appended after a KUALA place name.
   if (aliases.length) {
     const p2 = pc ? lastWordIdx(s, pc) : -1;
     const tail = p2 >= 0 ? s.slice(p2) : s;
-    if (aliases.some((a) => lastWordIdx(tail, a) >= 0)) {
-      const a = endAlias(s, aliases);
-      if (a) {
-        const before = s.slice(0, s.length - a.length).replace(/\s+$/, '');
-        const cityTail = city && city !== a && city.endsWith(' ' + a) && s.endsWith(city);
-        const afterPostcode = pc && before.endsWith(pc);
-        if (before && !before.endsWith(',') && !cityTail && !afterPostcode) s = before + ', ' + a;
-      }
-    } else {
+    const a = aliases.some((x) => lastWordIdx(tail, x) >= 0) ? endAlias(s, aliases) : undefined;
+    if (a) {
+      const before = s.slice(0, s.length - a.length).replace(/\s+$/, '');
+      const full = canon || a;
+      if (kualaBefore(before)) s = `${s}, ${full}`;
+      else if (!before) s = full;
+      else if (before.endsWith(',') || (pc && before.endsWith(pc))) s = `${before} ${full}`;
+      else s = `${before}, ${full}`;
+    } else if (!aliases.some((x) => lastWordIdx(tail, x) >= 0)) {
       s = join(s, st);
     }
   }

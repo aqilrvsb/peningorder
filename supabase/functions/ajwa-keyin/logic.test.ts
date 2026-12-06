@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/ajwa-keyin/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress, tierOk, saveForm, dupeHits } from './logic.ts';
+import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress, tierOk, saveForm, dupeHits, bzProducts, notaMix } from './logic.ts';
 
 const A = '16573902', C = '16675224', D = '16675720', F = '16675227', K2 = '16573882', K2C = '16573885';
 
@@ -106,11 +106,42 @@ test('bzAddress: adds missing parts, keeps city names that contain the state', (
     bzAddress({ address_customer: 'NO 1 JALAN A, SELANGOR.', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
     'NO 1 JALAN A, 43000 KAJANG, SELANGOR');
   assert.equal(
+    bzAddress({ address_customer: 'NO 3 JALAN C, 11900 BAYAN LEPAS, PULAU PINANG', postcode_customer: '11900', city_customer: 'Bayan Lepas', state_customer: 'PULAU PINANG' }),
+    'NO 3 JALAN C, 11900 BAYAN LEPAS, PULAU PINANG');
+});
+
+// Rules proven by the 2026-12-06 regression against 120 orders the Susu Ajwa session keyed in Bizapp.
+test('bzAddress: a KUALA city named after the state still ends with ", STATE"', () => {
+  assert.equal(
     bzAddress({ address_customer: 'NO 2 JALAN B, 20400 KUALA TERENGGANU', postcode_customer: '20400', city_customer: 'Kuala Terengganu', state_customer: 'TERENGGANU' }),
-    'NO 2 JALAN B, 20400 KUALA TERENGGANU');
+    'NO 2 JALAN B, 20400 KUALA TERENGGANU, TERENGGANU');
+});
+
+test('bzAddress: state typed into the city field gets its own ", STATE"', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 3A JALAN R 36000 TELUK INTAN PERAK', postcode_customer: '36000', city_customer: 'Teluk Intan Perak', state_customer: 'PERAK' }),
+    'NO 1 3A JALAN R, 36000 TELUK INTAN, PERAK');
+});
+
+test('bzAddress: no comma between postcode and city', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO 9 JALAN A, TAMAN B, 17700, JELI, KELANTAN', postcode_customer: '17700', city_customer: 'Jeli', state_customer: 'KELANTAN' }),
+    'NO 9 JALAN A, TAMAN B, 17700 JELI, KELANTAN');
+});
+
+test('bzAddress: a short state name at the end becomes the full state name', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'KG A JALAN B 71150 LINGGI N SEMBILAN.', postcode_customer: '71150', city_customer: 'Linggi', state_customer: 'NEGERI SEMBILAN' }),
+    'KG A JALAN B, 71150 LINGGI, NEGERI SEMBILAN');
   assert.equal(
     bzAddress({ address_customer: 'NO 3 JALAN C, 11900 BAYAN LEPAS, PENANG', postcode_customer: '11900', city_customer: 'Bayan Lepas', state_customer: 'PULAU PINANG' }),
-    'NO 3 JALAN C, 11900 BAYAN LEPAS, PENANG');
+    'NO 3 JALAN C, 11900 BAYAN LEPAS, PULAU PINANG');
+});
+
+test('bzAddress: a repeated "city, state" chunk is kept once', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'RUMAH A, LOT 3 JALAN B, KUALA LIPIS, PAHANG\nKUALA LIPIS,PAHANG,MALAYSIA', postcode_customer: '27200', city_customer: 'Kuala Lipis', state_customer: 'PAHANG' }),
+    'RUMAH A, LOT 3 JALAN B, 27200 KUALA LIPIS, PAHANG');
 });
 
 const capturedKeys = ['DOMAIN', 'pid', 'name', 'address', 'hpno', 'email', 'linkorderid', 'RANDOMBATCHSUBMISSION',
@@ -175,7 +206,120 @@ test('dupeHits: own USERAJWA order counts only with the same products', () => {
   assert.deepEqual(hits.map((h) => h.id), ['same']);
 });
 
+test('dupeHits: Bizapp "0" in productid2 means no second product (regression 2026-12-06)', () => {
+  const hits = dupeHits([bz({ id: 'same', productid: D, productid2: '0' })], '60123000001', [D], now);
+  assert.deepEqual(hits.map((h) => h.id), ['same']);
+});
+
+test('bzProducts: drops empty and "0" product ids', () => {
+  assert.deepEqual(bzProducts({ productid: D, productid2: '0' }), [D]);
+  assert.deepEqual(bzProducts({ productid: D, productid2: K2 }), [D, K2]);
+  assert.deepEqual(bzProducts({ productid: A, productid2: '' }), [A]);
+});
+
 test('dupeHits: a different phone is never a hit', () => {
   const hits = dupeHits([bz({ hpno: '0199999999', createdbypenggunaid: 'KHATTABGLOBAL' })], '60123000001', [A], now);
   assert.deepEqual(hits, []);
+});
+
+// nota_staff: marketers write the real mix there (runbook notation SK = susu, EC = coco), or instructions.
+test('notaMix: mix notes in every format seen on AJWA orders', () => {
+  assert.deepEqual(notaMix('6 KOTAK SK'), { mix: { susu: 6, coco: 0 }, extra: false });
+  assert.deepEqual(notaMix('4SK + 2EC'), { mix: { susu: 4, coco: 2 }, extra: false });
+  assert.deepEqual(notaMix('2SK+2EC'), { mix: { susu: 2, coco: 2 }, extra: false });
+  assert.deepEqual(notaMix('7 ORIGINAL 1 CHOCO'), { mix: { susu: 7, coco: 1 }, extra: false });
+  assert.deepEqual(notaMix('4 KOTAK ORI + 2 KOTAK CHOCO'), { mix: { susu: 4, coco: 2 }, extra: false });
+  assert.deepEqual(notaMix('6 KOTAK ORIGINAL + 2 KOTAK COKLAT'), { mix: { susu: 6, coco: 2 }, extra: false });
+  assert.deepEqual(notaMix('6EC'), { mix: { susu: 0, coco: 6 }, extra: false });
+  assert.deepEqual(notaMix('4 kotak ec'), { mix: { susu: 0, coco: 4 }, extra: false });
+});
+
+test('notaMix: instructions are "extra" (held for the owner), empty is nothing', () => {
+  assert.deepEqual(notaMix('6SK (REQ GUNA POSLAJU UNTUK PENGHANTARAN KE PULAU)'), { mix: { susu: 6, coco: 0 }, extra: true });
+  assert.deepEqual(notaMix('PROCEED 30HB'), { mix: null, extra: true });
+  assert.deepEqual(notaMix('  '), { mix: null, extra: false });
+  assert.deepEqual(notaMix(null), { mix: null, extra: false });
+});
+
+test('bzAddress: a repeated "postcode STATE" at the end is dropped (order form repeats it)', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 JALAN A 1/1 TAMAN B 81000 KULAI JOHOR 81000 JOHOR', postcode_customer: '81000', city_customer: 'KULAI JOHOR 81000 JOHOR', state_customer: 'JOHOR' }),
+    'NO 1 JALAN A 1/1 TAMAN B, 81000 KULAI, JOHOR');
+  assert.equal(
+    bzAddress({ address_customer: 'KG A, TAMAN B, 06300 KUALA NERANG, KEDAH. 06300, KEDAH', postcode_customer: '06300', city_customer: 'KEDAH. 06300', state_customer: 'KEDAH' }),
+    'KG A, TAMAN B, 06300 KUALA NERANG, KEDAH');
+  assert.equal(
+    bzAddress({ address_customer: '9 JLN 2 TAMAN C 14400 BKT MERTAJAM PENANG. 14400 PULAU PINANG', postcode_customer: '14400', city_customer: 'BKT MERTAJAM PENANG. 14400 PULAU PINANG', state_customer: 'PULAU PINANG' }),
+    '9 JLN 2 TAMAN C, 14400 BKT MERTAJAM, PULAU PINANG');
+});
+
+test('bzAddress: NS is Negeri Sembilan', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 JALAN A, TAMAN B 70400 SEREMBAN, NS, 70400 NEGERI SEMBILAN', postcode_customer: '70400', city_customer: 'Seremban', state_customer: 'NEGERI SEMBILAN' }),
+    'NO 1 JALAN A, TAMAN B, 70400 SEREMBAN, NEGERI SEMBILAN');
+});
+
+test('bzAddress: a bare postcode gets the city when the city is clean and not already in the address', () => {
+  assert.equal(
+    bzAddress({ address_customer: '67-2 JALAN A 1, KG. B C, 24000', postcode_customer: '24000', city_customer: 'Kemaman', state_customer: 'TERENGGANU' }),
+    '67-2 JALAN A 1, KG. B C, 24000 KEMAMAN, TERENGGANU');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 7 JALAN A, TAMAN B, 73400, NEGERI SEMBILAN', postcode_customer: '73400', city_customer: 'Gemas', state_customer: 'NEGERI SEMBILAN' }),
+    'NO 7 JALAN A, TAMAN B, 73400 GEMAS, NEGERI SEMBILAN');
+  // city field is garbage ("KULAI JOHOR 81000") -> nothing invented
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 JALAN A, 81000, JOHOR', postcode_customer: '81000', city_customer: 'KULAI JOHOR 81000', state_customer: 'JOHOR' }),
+    'NO 1 JALAN A, 81000 JOHOR');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 2 JALAN A, 81000, JOHOR', postcode_customer: '81000', city_customer: 'KULAI JOHOR', state_customer: 'JOHOR' }),
+    'NO 2 JALAN A, 81000 JOHOR');
+  // KUALA <state> is a real city
+  assert.equal(
+    bzAddress({ address_customer: 'NO 3 KG A, 21000, TERENGGANU', postcode_customer: '21000', city_customer: 'Kuala Terengganu', state_customer: 'TERENGGANU' }),
+    'NO 3 KG A, 21000 KUALA TERENGGANU, TERENGGANU');
+});
+
+test('bzAddress: a city ending the part before a bare postcode moves after it (Susu Ajwa regression)', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'NO 9 JALAN A, TAMAN SRI KAJANG, 43000 SELANGOR', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
+    'NO 9 JALAN A, TAMAN SRI, 43000 KAJANG, SELANGOR');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 5 JALAN A PULAU PANGKOR, 32300 PERAK', postcode_customer: '32300', city_customer: 'Pulau Pangkor', state_customer: 'PERAK' }),
+    'NO 5 JALAN A, 32300 PULAU PANGKOR, PERAK');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 27 JALAN A, KG B, PELABUHAN KLANG, 42000 SELANGOR', postcode_customer: '42000', city_customer: 'Pelabuhan Klang', state_customer: 'SELANGOR' }),
+    'NO 27 JALAN A, KG B, 42000 PELABUHAN KLANG, SELANGOR');
+  // a town prefix travels with the city ("PELABUHAN KLANG" is not split when the city field is "KLANG")
+  assert.equal(
+    bzAddress({ address_customer: 'NO 27 JALAN A, KG B, PELABUHAN KLANG, 42000 SELANGOR', postcode_customer: '42000', city_customer: 'Klang', state_customer: 'SELANGOR' }),
+    'NO 27 JALAN A, KG B, 42000 PELABUHAN KLANG, SELANGOR');
+  assert.equal(
+    bzAddress({ address_customer: 'LOT 3 KG A SG BULOH, 47000 SELANGOR', postcode_customer: '47000', city_customer: 'Buloh', state_customer: 'SELANGOR' }),
+    'LOT 3 KG A, 47000 SG BULOH, SELANGOR');
+  // city inside the street part (not at its end) -> not moved, not repeated
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 JALAN KAJANG INDAH, TAMAN B, 43000 SELANGOR', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
+    'NO 1 JALAN KAJANG INDAH, TAMAN B, 43000 SELANGOR');
+  // Kuala Lumpur keeps "56000 KUALA LUMPUR" (the AI never moves the area there)
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1 JALAN A, TAMAN B CHERAS, 56000 KUALA LUMPUR', postcode_customer: '56000', city_customer: 'Cheras', state_customer: 'KUALA LUMPUR' }),
+    'NO 1 JALAN A, TAMAN B CHERAS, 56000 KUALA LUMPUR');
+});
+
+test('bzAddress: "91207., TAWAU", a trailing "|" and a state honorific are tidied', () => {
+  assert.equal(
+    bzAddress({ address_customer: 'LOT 3, TAMAN A, 91207., TAWAU, SABAH', postcode_customer: '91207', city_customer: 'Tawau', state_customer: 'SABAH' }),
+    'LOT 3, TAMAN A, 91207 TAWAU, SABAH');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 1, TAMAN A, 81900 KOTA TINGGI JOHOR |', postcode_customer: '81900', city_customer: 'Kota Tinggi', state_customer: 'JOHOR' }),
+    'NO 1, TAMAN A, 81900 KOTA TINGGI, JOHOR');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 9., KG A. JALAN 5., 27600 RAUB., PAHANG D.MAKMUR', postcode_customer: '27600', city_customer: 'Raub', state_customer: 'PAHANG' }),
+    'NO 9., KG A. JALAN 5., 27600 RAUB., PAHANG');
+  assert.equal(
+    bzAddress({ address_customer: 'NO. 83, KG A, 72120 BANDAR SRI JEMPOL NEGERI SEMBILAN DARUL KHUSUS', postcode_customer: '72120', city_customer: 'Bandar Sri Jempol', state_customer: 'NEGERI SEMBILAN' }),
+    'NO. 83, KG A, 72120 BANDAR SRI JEMPOL, NEGERI SEMBILAN');
+  assert.equal(
+    bzAddress({ address_customer: 'NO 4, TAMAN A, 43000 KAJANG, SELANGOR DARUL EHSAN.', postcode_customer: '43000', city_customer: 'Kajang', state_customer: 'SELANGOR' }),
+    'NO 4, TAMAN A, 43000 KAJANG, SELANGOR');
 });

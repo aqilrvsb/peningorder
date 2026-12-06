@@ -146,3 +146,20 @@ test('sheetAddress matches the AJWA tidy rules', () => {
   assert.equal(sheetAddress({ address_customer: 'PT 1 TAMAN X KAMPUNG Q 16450 KETEREH KELANTAN', postcode_customer: '16450', city_customer: 'Ketereh', state_customer: 'KELANTAN' }),
     'PT 1 TAMAN X KAMPUNG Q, 16450 KETEREH, KELANTAN');
 });
+
+// Test-only cross-import: the deployed functions are self-contained, so the address tidy is copied.
+// This pins the copy to the AJWA original on every address fixture used by either test file.
+import { bzAddress } from '../ajwa-keyin/logic.ts';
+test('sheetAddress is identical to AJWA bzAddress (no drift between the two copies)', () => {
+  const fixtures = [
+    { address_customer: 'NO 2 JALAN B, 20400 KUALA TERENGGANU', postcode_customer: '20400', city_customer: 'Kuala Terengganu', state_customer: 'TERENGGANU' },
+    { address_customer: 'NO 1 3A JALAN R 36000 TELUK INTAN PERAK', postcode_customer: '36000', city_customer: 'Teluk Intan Perak', state_customer: 'PERAK' },
+    { address_customer: 'NO 9 JALAN A, TAMAN B, 17700, JELI, KELANTAN', postcode_customer: '17700', city_customer: 'Jeli', state_customer: 'KELANTAN' },
+    { address_customer: 'KG A JALAN B 71150 LINGGI N SEMBILAN.', postcode_customer: '71150', city_customer: 'Linggi', state_customer: 'NEGERI SEMBILAN' },
+    { address_customer: 'RUMAH A, LOT 3 JALAN B, KUALA LIPIS, PAHANG\nKUALA LIPIS,PAHANG,MALAYSIA', postcode_customer: '27200', city_customer: 'Kuala Lipis', state_customer: 'PAHANG' },
+    { address_customer: 'RESIDENSI X 1, L08-02, JALAN Y, BANDAR TUN RAZAK, 56000 KUALA LUMPUR', postcode_customer: '56000', city_customer: 'Kuala Lumpur', state_customer: 'KUALA LUMPUR' },
+    { address_customer: '23 TAMAN X,LORONG Y 3,JALAN KUALA KEDAH\nALOR SETAR,KEDAH,MALAYSIA', postcode_customer: '05400', city_customer: 'Alor Setar', state_customer: 'Kedah' },
+    { address_customer: 'NO 3 JALAN C, 11900 BAYAN LEPAS, PENANG', postcode_customer: '11900', city_customer: 'Bayan Lepas', state_customer: 'PULAU PINANG' },
+  ];
+  for (const f of fixtures) assert.equal(sheetAddress(f), bzAddress(f), f.address_customer);
+});
