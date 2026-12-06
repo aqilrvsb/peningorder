@@ -16,7 +16,7 @@
 // ?target=test = the private test copy of the sheet (always written, unless ?dry=1).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parcelState, newRow, cellPatches, appendCheck, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block } from "./logic.ts";
+import { parcelState, newRow, cellPatches, appendCheck, boxCalc, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000;
@@ -68,15 +68,21 @@ serve(async (req) => {
     };
 
     // ---- 1. Sheet ---------------------------------------------------------------------------
+    // Rows are matched by tracking (column C). Read once to pick the work, and again right before
+    // writing (step 4) so a sort/insert during the slow tracking.my phase cannot shift a write.
+    const indexSheet = (vals: string[][]) => {
+      const rowOf = new Map<string, number>(), dupes: string[] = [];
+      for (let i = FIRST_DATA_ROW - 1; i < vals.length; i++) {
+        const trk = String(vals[i]?.[2] ?? "").trim();
+        if (!trk) continue;
+        if (rowOf.has(trk)) { dupes.push(`${trk} (baris ${rowOf.get(trk)} & ${i + 1})`); continue; }
+        rowOf.set(trk, i + 1);
+      }
+      return { rowOf, dupes };
+    };
     const read = await proxy("read");
     const values: string[][] = read.values || [];
-    const rowOf = new Map<string, number>(); // tracking -> sheet row number
-    for (let i = FIRST_DATA_ROW - 1; i < values.length; i++) {
-      const trk = String(values[i]?.[2] ?? "").trim();
-      if (!trk) continue;
-      if (rowOf.has(trk)) { out.dupes.push(`${trk} (baris ${rowOf.get(trk)} & ${i + 1})`); continue; }
-      rowOf.set(trk, i + 1);
-    }
+    const { rowOf } = indexSheet(values);
     const cur = (rowNo: number) => values[rowNo - 1] || [];
 
     // ---- 2. Orders, events, remits -----------------------------------------------------------
@@ -86,7 +92,8 @@ serve(async (req) => {
     const orders: any[] = [];
     for (let from = 0; bundleIds.length; from += 1000) {
       const { data, error } = await admin.from("customer_purchases").select(COLS).eq("owner_user_id", OWNER).in("bundle_id", bundleIds)
-        .neq("delivery_status", "Cancelled").not("tracking_number", "is", null).neq("tracking_number", "")
+        // Rejected keeps its tracking but never ships (final review #4)
+        .not("delivery_status", "in", "(Cancelled,Rejected)").not("tracking_number", "is", null).neq("tracking_number", "")
         .order("date_order", { ascending: true }).order("id_sale", { ascending: true }).range(from, from + 999);
       if (error) throw error;
       orders.push(...(data || []));
@@ -94,15 +101,10 @@ serve(async (req) => {
     }
     const byTrk = new Map<string, any>();
     for (const o of orders) { const t = String(o.tracking_number).trim(); if (!byTrk.has(t)) byTrk.set(t, o); }
-    for (const [t, r] of rowOf) if (!byTrk.has(t)) out.orphans.push(`${t} (baris ${r})`);
 
     // A row already final in the sheet (Sampai/Return, paid or returned, pickup date filled) cannot change.
-    const isFinal = (rowNo: number | undefined) => {
-      if (!rowNo) return false;
-      const c = cur(rowNo);
-      return c[1] !== "" && (c[10] === "Return" || (c[10] === "Sampai" && String(c[11] || "").startsWith("✔")));
-    };
-    const work = [...byTrk.values()].filter((o) => !isFinal(rowOf.get(String(o.tracking_number).trim())));
+    const finalRow = (c: string[]) => c[1] !== "" && (c[10] === "Return" || (c[10] === "Sampai" && String(c[11] || "").startsWith("✔")));
+    const work = [...byTrk.values()].filter((o) => { const r = rowOf.get(String(o.tracking_number).trim()); return !r || !finalRow(cur(r)); });
 
     const evs = new Map<string, Ev[]>(), remits = new Map<string, Remit>();
     for (let i = 0; i < work.length; i += 50) {
@@ -126,37 +128,51 @@ serve(async (req) => {
       }
     }
 
-    // ---- 3-4. Wanted state per order: appends + patches --------------------------------------
-    const appendRows: (string | number)[][] = [], appendWho: any[] = [], blocks: Block[] = [];
+    // ---- 3. Wanted state per order (the slow part: tracking.my for failed/returned parcels) --------
+    const wanted: { o: any; trk: string; s: ParcelState; fetched: boolean; who: any }[] = [];
     for (const o of work) {
       const trk = String(o.tracking_number).trim();
       const rowNo = rowOf.get(trk);
       const ev = evs.get(o.id) || [], remit = remits.get(o.id) || null;
       let s: ParcelState = parcelState(ev, remit, null, o.type_payment);
+      let fetched = true;
       if ((s.K === "Gagal hantar" || s.K === "Return") && !(rowNo && cur(rowNo)[10] === "Return" && s.K === "Return")) {
-        let fail: Fail = null, fetched = false;
+        let fail: Fail = null;
+        fetched = false;
         if (/^\d{12}$/.test(trk) && Date.now() - startedAt < MAX_MS - 20_000) {
           try { fail = failOf(await jtEvents(trk)); fetched = true; } catch (e) { out.errors.push(`tracking.my ${trk}: ${err(e)}`); }
           await sleep(1500);
         }
         s = parcelState(ev, remit, fail, o.type_payment);
-        // tracking.my unreachable: keep the J already in the sheet rather than dropping the reason.
-        if (!fetched && rowNo && cur(rowNo)[10] === s.K) s = { ...s, J: String(cur(rowNo)[9] ?? "") };
       }
-      const who = { sale: o.id_sale, nama: String(o.name_customer || "").trim(), staff: o.marketer_id_staff || "", trk };
-      if (s.K === "Gagal hantar") out.fails.push({ ...who, J: s.J });
+      wanted.push({ o, trk, s, fetched, who: { sale: o.id_sale, nama: String(o.name_customer || "").trim(), staff: o.marketer_id_staff || "", trk } });
+    }
+
+    // ---- 4. Fresh read, then appends + patches by tracking (final review #5) ----------------------
+    const read2 = await proxy("read");
+    const values2: string[][] = read2.values || [];
+    const fresh = indexSheet(values2);
+    out.dupes.push(...fresh.dupes);
+    for (const [t, r] of fresh.rowOf) if (!byTrk.has(t)) out.orphans.push(`${t} (baris ${r})`);
+    const appendRows: (string | number)[][] = [], appendWho: any[] = [], blocks: (Block & { trk: string })[] = [];
+    for (const w of wanted) {
+      const rowNo = fresh.rowOf.get(w.trk);
+      const c = rowNo ? values2[rowNo - 1] || [] : [];
+      if (rowNo && finalRow(c)) continue;
+      // tracking.my unreachable: keep the J already in the sheet rather than dropping the reason.
+      const s = !w.fetched && rowNo && c[10] === w.s.K ? { ...w.s, J: String(c[9] ?? "") } : w.s;
+      if (s.K === "Gagal hantar") out.fails.push({ ...w.who, J: s.J });
       if (!rowNo) {
-        appendRows.push(newRow(o, s));
-        appendWho.push({ ...who, K: s.K, jualan: Number(o.total_sale) });
+        appendRows.push(newRow(w.o, s));
+        appendWho.push({ ...w.who, K: s.K, jualan: Number(w.o.total_sale) });
         continue;
       }
-      const c = cur(rowNo);
       const p = cellPatches(rowNo, c, s);
       if (!p.length) continue;
-      blocks.push(...p);
-      out.patched.push({ ...who, row: rowNo });
-      if (c[10] !== s.K) out.changes.push({ ...who, row: rowNo, from: c[10] || "-", to: s.K });
-      if (s.L === "✔ COD" && c[11] !== "✔ COD") out.remits.push({ ...who, row: rowNo, jualan: money(c[4]), at: s.M });
+      blocks.push(...p.map((b) => ({ ...b, trk: w.trk }))); // the proxy refuses a block whose row no longer holds trk
+      out.patched.push({ ...w.who, row: rowNo });
+      if (c[10] !== s.K) out.changes.push({ ...w.who, row: rowNo, from: c[10] || "-", to: s.K });
+      if (s.L === "✔ COD" && c[11] !== "✔ COD") out.remits.push({ ...w.who, row: rowNo, jualan: money(c[4]), at: s.M });
     }
 
     // ---- 5. Write -----------------------------------------------------------------------------
@@ -169,7 +185,10 @@ serve(async (req) => {
         } catch (e) { out.errors.push(`Tambah baris gagal: ${err(e)}`); }
       }
       for (let i = 0; i < blocks.length; i += 200) {
-        try { await proxy("write", { blocks: blocks.slice(i, i + 200) }); } catch (e) { out.errors.push(`Kemas kini gagal: ${err(e)}`); }
+        try {
+          const wr = await proxy("write", { blocks: blocks.slice(i, i + 200) });
+          for (const k of wr.skipped || []) out.errors.push(`Baris ${k.row} bukan lagi ${k.trk} (jumpa "${k.found}") — tidak ditulis, run seterusnya cuba semula`);
+        } catch (e) { out.errors.push(`Kemas kini gagal: ${err(e)}`); }
       }
     } else {
       out.appended.push(...appendWho.map((w) => ({ ...w, row: "(ujian)" })));
@@ -177,7 +196,7 @@ serve(async (req) => {
 
     // ---- 6. Box check (rows 1-3 are the owner's formulas; we only compare) ---------------------
     const reread = dry || (!appendRows.length && !blocks.length) ? null : await proxy("read");
-    const after: string[][] = reread ? reread.values || [] : values;
+    const after: string[][] = reread ? reread.values || [] : values2;
     if (reread && out.appended.length) out.errors.push(...appendCheck(reread, out.appended));
     out.box = boxCheck(after);
     report = await buildReport(admin, out);
@@ -194,17 +213,9 @@ serve(async (req) => {
   return json(out.errors.length && !out.appended.length && !out.patched.length ? 500 : 200, { ...summary, report, sent });
 });
 
-// Box rows 1-3 vs the data rows: Total = sum E; Collection = CASH + COD Sampai; Remaining = COD not Sampai/Return.
+// Box row 2 (the owner's formulas) vs the data rows recomputed by boxCalc (logic.ts, tested).
 function boxCheck(values: string[][]) {
-  const data = values.slice(FIRST_DATA_ROW - 1).filter((r) => String(r?.[2] ?? "").trim());
-  const sum = (f: (r: string[]) => boolean) => Math.round(data.filter(f).reduce((s, r) => s + money(r[4]), 0) * 100) / 100;
-  const calc = {
-    total: sum(() => true),
-    collection: sum((r) => (r[3] === "CASH" && r[10] !== "Return") || (r[3] === "COD" && r[10] === "Sampai")),
-    returned: sum((r) => r[10] === "Return"),
-    remaining: sum((r) => r[3] === "COD" && r[10] !== "Sampai" && r[10] !== "Return"),
-    orders: data.length,
-  };
+  const calc = boxCalc(values);
   const b = values[1] || [];
   const sheet = { total: money(b[0]), collection: money(b[1]), returned: money(b[2]), remaining: money(b[3]) };
   const ok = (["total", "collection", "returned", "remaining"] as const).every((k) => Math.abs(sheet[k] - calc[k]) < 0.005);

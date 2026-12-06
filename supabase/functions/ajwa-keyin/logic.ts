@@ -265,16 +265,34 @@ export function bzProducts(o: { productid?: string; productid2?: string }): stri
 }
 
 const DUPE_DAYS = 7;
-// Done-list orders that block a key-in: same phone within 7 days, by another agent (any pack),
-// or by us (USERAJWA) with the same products. An unreadable date counts as recent (hold, never guess).
-export function dupeHits(list: BzOrder[], phone: string, products: string[], now: Date): BzOrder[] {
+// Done-list orders that block a key-in: same phone within 7 days, by any agent, whatever the products
+// (final review #1: a hand-keyed order whose mix was corrected later must still block).
+// An unreadable date counts as recent (hold, never guess). `_products` kept for the callers' signature.
+export function dupeHits(list: BzOrder[], phone: string, _products: string[], now: Date): BzOrder[] {
   const key = phoneKey(phone);
-  const want = [...products].sort().join(',');
   return list.filter((o) => {
     if (!key || !String(o.hpno || '').replace(/\D/g, '').endsWith(key)) return false;
     const t = bzTime(o.transactiondate);
-    if (t !== null && now.getTime() - t > DUPE_DAYS * 86400000) return false;
-    if (o.createdbypenggunaid !== OWN_AGENT) return true;
-    return bzProducts(o).sort().join(',') === want;
+    return !(t !== null && now.getTime() - t > DUPE_DAYS * 86400000);
   });
+}
+
+// A5: the tracking HQ gave our Bizapp order. Written only from our own USERAJWA row, with J&T's
+// 12 digits starting 63 and the same phone; anything else is a flag for the owner, never written.
+export function a5Track(hit: BzOrder | undefined, phone: string): { trk: string } | { flag: string } | null {
+  const trk = String(hit?.trackingno || '').trim();
+  if (!hit || !trk) return null;
+  if (hit.createdbypenggunaid !== OWN_AGENT) return { flag: `Bizapp #${hit.id} tracking ${trk} bukan USERAJWA (${hit.createdbypenggunaid}) — tidak ditulis, semak` };
+  if (!String(hit.hpno || '').replace(/\D/g, '').endsWith(phoneKey(phone))) return { flag: `Bizapp #${hit.id} ada tracking ${trk} tapi no telefon lain — semak` };
+  if (!/^63\d{10}$/.test(trk)) return { flag: `Bizapp #${hit.id} tracking ${trk} bukan format J&T — tidak ditulis, semak` };
+  return { trk };
+}
+
+// The same customer already keyed from PeningOrder within 7 days (Susu Ajwa rule 3c) -> hold.
+export function poDupe(phone: string, keyed: { phone: string; sale: string; at: string }[], now: Date): { sale: string } | null {
+  const key = phoneKey(phone);
+  if (!key) return null;
+  const hit = keyed.find((k) => String(k.phone || '').replace(/\D/g, '').endsWith(key) &&
+    now.getTime() - new Date(k.at).getTime() <= DUPE_DAYS * 86400000);
+  return hit ? { sale: hit.sale } : null;
 }

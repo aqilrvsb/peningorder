@@ -15,7 +15,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, bzAddress, saveForm, dupeHits, bzTime, bzProducts, notaMix, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, bzAddress, saveForm, dupeHits, a5Track, poDupe, bzTime, bzProducts, OWN_AGENT, PID, P } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
@@ -72,7 +72,8 @@ serve(async (req) => {
   const cfg: any = Object.fromEntries((rows || []).map((r: any) => [r.key, r.value]));
   const cred = cfg.bizapp_ajwa || {};
   const conf = cfg.ajwa_kaussar_automation || {};
-  const dry = url.searchParams.get("dry") === "1" || conf.ajwa_live !== true;
+  // Live only with ajwa_live AND a report number: an unclear save must reach the owner (final review #6).
+  const dry = url.searchParams.get("dry") === "1" || conf.ajwa_live !== true || !String(conf.notify_phone || "").trim();
   const run = crypto.randomUUID().slice(0, 8);
 
   const out = { run, dry, keyed: [] as any[], held: [] as any[], tracking: [] as any[], changed: [] as any[], locked: [] as any[], flags: [] as any[], pospada: [] as any[], errors: [] as string[] };
@@ -87,7 +88,7 @@ serve(async (req) => {
     const pendingList = async () => asList("PENDING", await bz("TRACK_LIST_PENDINGTRACKINGNO_1000RECORDS", { DOMAIN: "", pid: PID, tahuntahun: "", jenissort: "", keyword: "", TOKEN, TOKEN2 }));
 
     const { data: bundles, error: bErr } = await admin.from("logistic_bundles").select("id,name")
-      .eq("owner_user_id", OWNER).eq("skip_courier", true).ilike("name", "%ajwa%");
+      .eq("owner_user_id", OWNER).ilike("name", "%ajwa%"); // every AJWA bundle (Susu Ajwa 3b), skip_courier or not
     if (bErr) throw bErr;
     const bname = new Map<string, string>((bundles || []).map((b: any) => [b.id, b.name]));
     const bundleIds = [...bname.keys()];
@@ -104,21 +105,15 @@ serve(async (req) => {
     if (kErr) throw kErr;
     for (const r of keyedRows || []) {
       if (String(r.tracking_number || "").trim()) continue;
-      if (String(r.bizapp_order_id || "").startsWith("LOCK:")) { out.locked.push(brief(r)); continue; }
+      if (String(r.bizapp_order_id || "").startsWith("LOCK:")) continue; // reported, with its reason, by the lock list below
       const bizId = /^\d+$/.test(r.bizapp_order_id || "") ? r.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(r.seos || "") || [])[1] || "");
       if (!bizId || Date.now() - startedAt > MAX_MS) continue;
       try {
-        const hit = (await doneBy(bizId)).find((x) => String(x.id) === bizId);
-        const trk = String(hit?.trackingno || "").trim();
-        if (!hit || !trk) continue;
-        if (!String(hit.hpno || "").replace(/\D/g, "").endsWith(phoneKey(r.phone_customer))) {
-          out.flags.push({ ...brief(r), bizId, why: `Bizapp #${bizId} ada tracking ${trk} tapi no telefon lain — semak` });
-          continue;
-        }
-        if (!/^\d{12}$/.test(trk)) { // HQ ships J&T (12 digits) since 18/11; anything else is for the owner to check
-          out.flags.push({ ...brief(r), bizId, why: `Bizapp #${bizId} tracking ${trk} bukan format J&T — tidak ditulis, semak` });
-          continue;
-        }
+        // Only our own USERAJWA row, J&T 63xxxxxxxxxx, same phone (Susu Ajwa A5) — never a Ninja placeholder.
+        const t5 = a5Track((await doneBy(bizId)).find((x) => String(x.id) === bizId), r.phone_customer);
+        if (!t5) continue;
+        if ("flag" in t5) { out.flags.push({ ...brief(r), bizId, why: t5.flag }); continue; }
+        const trk = t5.trk;
         if (!dry) {
           const patch: any = { tracking_number: trk, delivery_status: "Shipped", bizapp_order_id: bizId };
           if (!r.date_processed) patch.date_processed = todayYmd();
@@ -147,6 +142,19 @@ serve(async (req) => {
     if (cErr) throw cErr;
     const queue = (cands || []).filter((r: any) => !String(r.tracking_number || "").trim() && !/Dah key in Bizapp #/i.test(r.seos || ""));
 
+    // Susu Ajwa 3c: customers already keyed from PeningOrder in the last 7 days (robot, AI or by hand,
+    // incl. an unclear LOCK), plus every phone this run keys or attempts — a second order is held.
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const { data: keyedPo, error: pErr } = await admin.from("customer_purchases")
+      .select("id_sale,phone_customer,date_processed,created_at,bizapp_keyin")
+      .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).neq("delivery_status", "Cancelled").gte("created_at", since)
+      .or("bizapp_order_id.not.is.null,seos.ilike.Dah key in Bizapp*").limit(1000);
+    if (pErr) throw pErr;
+    const latest = (...xs: (string | null | undefined)[]) => xs.filter(Boolean).map((x) => new Date(x!).getTime()).filter((t) => !Number.isNaN(t)).reduce((a, b) => Math.max(a, b), 0);
+    const poKeyed = (keyedPo || []).map((k: any) => ({ phone: String(k.phone_customer || ""), sale: k.id_sale,
+      at: new Date(latest(k.created_at, k.bizapp_keyin?.keyed_at, k.date_processed ? `${k.date_processed}T23:59:59+08:00` : null)).toISOString() }));
+    let stopLive = ""; // set after an unclear save: Bizapp is misbehaving, no more live saves this run (final review #3)
+
     let pend = await pendingList();
     const info = new Map<string, { agent: number; weight: number; ok: boolean; name: string }>();
     const productInfo = async (id: string) => {
@@ -171,20 +179,17 @@ serve(async (req) => {
       if (!plan) { hold(`Mix luar jadual: ${mix.susu} susu ${mix.coco} coco`); continue; }
       const price = Number(r.total_sale);
       if (!tierOk(mix, price)) { hold(`Harga luar jadual: RM${price} untuk ${mix.susu + mix.coco} kotak`); continue; }
-      // Marketers write the real mix (or an instruction) in nota_staff: it must agree with the bundle.
+      // Owner's rule (Susu Ajwa 3a): follow PeningOrder 100% — key the bundle, nota_staff never holds; it is
+      // only shown in the report so the owner sees it.
       const nota = String(r.nota_staff || "").trim();
-      if (nota) {
-        const n = notaMix(nota);
-        if (n.extra || !n.mix) { hold(`Ada nota staff: "${nota.slice(0, 100)}" — baca dulu`); continue; }
-        if (n.mix.susu !== mix.susu || n.mix.coco !== mix.coco) {
-          hold(`Nota staff "${nota}" = ${n.mix.susu} susu ${n.mix.coco} coco, bundle = ${mix.susu} susu ${mix.coco} coco — betulkan dulu, run seterusnya key in`);
-          continue;
-        }
-      }
+      const notaFlag = () => { if (nota) out.flags.push({ ...b, why: `Nota staff: "${nota.slice(0, 100)}" — di-key ikut bundle` }); };
       if (/PICKUP/i.test(r.kurier || "")) { hold("Self Pickup — AJWA dihantar HQ, semak"); continue; }
       if (r.pd_order_id || r.waybill_url) { hold("Ada booking ParcelDaily/waybill — tersilap book?"); continue; }
       const hp = bzPhone(r.phone_customer);
       if (!hp) { hold(`No telefon tidak sah: ${r.phone_customer || "-"}`); continue; }
+      const po = poDupe(hp, poKeyed, new Date());
+      if (po) { hold(`No telefon sama dengan ${po.sale} yang sudah/sedang di-key in (7 hari) — semak, mungkin order berganda`); continue; }
+      if (stopLive && !dry) { hold(`Ditangguh — ${stopLive}`); continue; }
       const address = bzAddress(r);
       if (!/\b\d{5}\b/.test(address)) { hold("Alamat tiada poskod"); continue; }
       const name = bzName(r.name_customer);
@@ -192,6 +197,7 @@ serve(async (req) => {
       const cod = String(r.type_payment || "").toUpperCase() !== "CASH";
       const key = phoneKey(hp);
 
+      let claimed = false;
       try {
         const inPend = pend.find((x) => String(x.hpno || "").replace(/\D/g, "").endsWith(key) || bzName(x.customername) === name);
         if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
@@ -209,13 +215,20 @@ serve(async (req) => {
         const line = { ...b, combo, mix: `${mix.susu} susu ${mix.coco} coco`, jenis: cod ? "CODK" : "POS", price, address };
         if (islandPostcode(address)) out.flags.push({ ...b, why: "Alamat pulau (Pangkor 32300) — pastikan HQ boleh hantar" });
 
-        if (dry) { out.keyed.push({ ...line, bizId: "(ujian)" }); keyedCount++; continue; }
+        const mark = () => poKeyed.push({ phone: hp, sale: r.id_sale, at: new Date().toISOString() });
+        if (dry) { out.keyed.push({ ...line, bizId: "(ujian)" }); keyedCount++; mark(); notaFlag(); continue; }
 
-        // Lock first: a second run (or a crash) can never key this order again.
+        // Lock first: a second run (or a crash) can never key this order again. The claim re-checks the
+        // whole selection and the fields keyed (final review #2): an order edited since it was read — made a
+        // pospada booking, given tracking, another bundle/price/payment/phone — is not keyed this run.
         const { data: lk, error: lErr } = await admin.from("customer_purchases").update({ bizapp_order_id: `LOCK:${run}` })
-          .eq("id", r.id).eq("owner_user_id", OWNER).eq("delivery_status", "Pending").is("bizapp_order_id", null).select("id");
+          .eq("id", r.id).eq("owner_user_id", OWNER).eq("delivery_status", "Pending").is("bizapp_order_id", null)
+          .is("pospada_date", null).or('tracking_number.is.null,tracking_number.eq.""')
+          .eq("bundle_id", r.bundle_id).eq("total_sale", r.total_sale).eq("type_payment", r.type_payment).eq("phone_customer", r.phone_customer)
+          .select("id");
         if (lErr) throw lErr;
-        if (!lk?.length) { hold("Order berubah semasa run (bukan Pending lagi / sudah dikunci) — tidak di-key in"); continue; }
+        if (!lk?.length) { hold("Order berubah semasa run (pospada/tracking/bundle/harga/telefon/status) — tidak di-key in, run seterusnya semak semula"); continue; }
+        mark(); claimed = true;
 
         const form = saveForm({ name, address, hpno: hp, products: plan.products, note: plan.note, price, cod, agent, weight,
           date: todayDmy(), token: TOKEN, rand: String(Math.random()) });
@@ -239,7 +252,8 @@ serve(async (req) => {
           }
         }
         if (!bizId) {
-          out.locked.push({ ...b, why: `Simpan tidak pasti — tidak jumpa dalam Bizapp. Respons: ${JSON.stringify(saveResp).slice(0, 160)}` });
+          out.locked.push({ ...b, why: `Simpan tidak pasti — tidak jumpa dalam Bizapp. Semak Bizapp ikut no telefon SEBELUM key in manual. Respons: ${JSON.stringify(saveResp).slice(0, 160)}` });
+          stopLive = `key-in ${r.id_sale} tidak pasti, semak Bizapp dulu`;
           continue; // LOCK stays: never retried automatically
         }
         const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note: plan.note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run };
@@ -247,10 +261,16 @@ serve(async (req) => {
           bizapp_order_id: bizId, bizapp_keyin: snapshot, delivery_status: "Shipped", date_processed: todayYmd(),
           seos: `Dah key in Bizapp #${bizId} - tunggu tracking HQ`,
         }).eq("id", r.id).eq("bizapp_order_id", `LOCK:${run}`);
-        if (uErr) { out.locked.push({ ...b, why: `Dah key in #${bizId} tapi DB gagal dikemas kini: ${err(uErr)}` }); continue; }
+        if (uErr) {
+          out.locked.push({ ...b, why: `SUDAH di-key in Bizapp #${bizId} tapi DB gagal dikemas kini (${err(uErr)}) — JANGAN key in semula; tulis #${bizId} dalam order ini` });
+          stopLive = `DB gagal selepas key-in ${r.id_sale}`;
+          continue;
+        }
         out.keyed.push({ ...line, bizId });
+        notaFlag();
       } catch (e) {
         out.errors.push(`${r.id_sale}: ${err(e)}`);
+        if (claimed) { out.locked.push({ ...b, why: `Ralat selepas dikunci: ${err(e)} — semak Bizapp ikut no telefon SEBELUM key in manual` }); stopLive = `ralat semasa key-in ${r.id_sale}`; }
       }
     }
 
@@ -263,7 +283,7 @@ serve(async (req) => {
     // Older unclear saves stay listed until the owner resolves them.
     const { data: locks } = await admin.from("customer_purchases").select("id_sale,name_customer,marketer_id_staff,bizapp_order_id")
       .eq("owner_user_id", OWNER).like("bizapp_order_id", "LOCK:%").limit(50);
-    for (const l of locks || []) if (!out.locked.some((x: any) => x.sale === l.id_sale)) out.locked.push({ ...brief(l), why: "Key-in tidak pasti (run lepas) — semak Bizapp" });
+    for (const l of locks || []) if (!out.locked.some((x: any) => x.sale === l.id_sale)) out.locked.push({ ...brief(l), why: `Mungkin SUDAH di-key in (${l.bizapp_order_id}) — semak Bizapp ikut no telefon SEBELUM key in manual` });
 
     report = await buildReport(admin, out);
   } catch (e) {

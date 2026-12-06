@@ -60,7 +60,7 @@ export function parcelState(evIn: Ev[], remit: Remit | null, fail: Fail, payment
 
   let L = '', M = '';
   if (String(payment).toUpperCase() === 'CASH') { L = '✔ CASH'; M = 'Rujuk Resit'; }
-  else if (remit) { L = '✔ COD'; M = `${ddmmyyyy(remit.at)} ${hhmm(remit.at)}`; }
+  else if (remit && K === 'Sampai') { L = '✔ COD'; M = `${ddmmyyyy(remit.at)} ${hhmm(remit.at)}`; } // ✔ only once Sampai
   else if (K === 'Sampai') L = 'Tunggu remit';
   else if (K === 'Return') L = '-';
 
@@ -103,6 +103,21 @@ export function cellPatches(rowNo: number, current: string[], want: ParcelState)
     else blocks.push({ row: rowNo, col: c, values: [[desired[c]]] });
   }
   return blocks;
+}
+
+// The box (row 2) recomputed from the data rows with the owner's formulas: Total = SUM(E);
+// Collection = CASH (any K) + COD Sampai; Return = K Return (any payment); Remaining = COD not Sampai/Return.
+const money = (s: unknown) => Number(String(s ?? '').replace(/[^0-9.\-]/g, '')) || 0;
+export function boxCalc(values: string[][]) {
+  const data = values.slice(FIRST_DATA_ROW - 1).filter((r) => String(r?.[2] ?? '').trim());
+  const sum = (f: (r: string[]) => boolean) => Math.round(data.filter(f).reduce((s, r) => s + money(r[4]), 0) * 100) / 100;
+  return {
+    total: sum(() => true),
+    collection: sum((r) => r[3] === 'CASH' || (r[3] === 'COD' && r[10] === 'Sampai')),
+    returned: sum((r) => r[10] === 'Return'),
+    remaining: sum((r) => r[3] === 'COD' && r[10] !== 'Sampai' && r[10] !== 'Return'),
+    orders: data.length,
+  };
 }
 
 // After a live append, on a fresh read: the Table must end at the last data row and every appended

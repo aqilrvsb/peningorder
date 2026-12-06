@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/ajwa-keyin/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress, tierOk, saveForm, dupeHits, bzProducts, notaMix } from './logic.ts';
+import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress, tierOk, saveForm, dupeHits, bzProducts, notaMix, a5Track, poDupe } from './logic.ts';
 
 const A = '16573902', C = '16675224', D = '16675720', F = '16675227', K2 = '16573882', K2C = '16573885';
 
@@ -200,10 +200,39 @@ test('dupeHits: another agent within 7 days is a hit, older is not', () => {
   assert.deepEqual(hits.map((h) => h.id), ['a']);
 });
 
-test('dupeHits: own USERAJWA order counts only with the same products', () => {
+// Final review #1: a hand-keyed order whose mix was corrected later (other products) is still a dupe.
+test('dupeHits: any own USERAJWA order within 7 days is a hit, whatever the products; older is not', () => {
   const hits = dupeHits([bz({ id: 'same', transactiondate: '04/12/2026 09:00 PM', productid: D, productid2: K2 }),
-    bz({ id: 'diff', transactiondate: '05/12/2026 09:00 AM', productid: A })], '60123000001', [D, K2], now);
-  assert.deepEqual(hits.map((h) => h.id), ['same']);
+    bz({ id: 'diff', transactiondate: '05/12/2026 09:00 AM', productid: A }),
+    bz({ id: 'old', transactiondate: '25/11/2026 09:00 AM', productid: D, productid2: K2 })], '60123000001', [D, K2], now);
+  assert.deepEqual(hits.map((h) => h.id), ['same', 'diff']);
+});
+
+// A5 (Susu Ajwa 2026-12-06): tracking only from our own USERAJWA row, J&T 12 digits starting 63, same phone.
+test('a5Track: USERAJWA + 63xxxxxxxxxx + same phone -> tracking', () => {
+  assert.deepEqual(a5Track(bz({ trackingno: '632200000011' }), '60123000001'), { trk: '632200000011' });
+});
+test('a5Track: no row or no tracking yet -> nothing', () => {
+  assert.equal(a5Track(undefined, '60123000001'), null);
+  assert.equal(a5Track(bz({ trackingno: '' }), '60123000001'), null);
+});
+test('a5Track: Ninja placeholder, non-63 number, other agent or other phone -> flag, never written', () => {
+  assert.match(String(a5Track(bz({ trackingno: 'NVMYSRNEO0100000001' }), '60123000001')?.flag), /bukan format J&T/);
+  assert.match(String(a5Track(bz({ trackingno: '123456789012' }), '60123000001')?.flag), /bukan format J&T/);
+  assert.match(String(a5Track(bz({ trackingno: '632200000011', createdbypenggunaid: 'KHATTABGLOBAL' }), '60123000001')?.flag), /bukan USERAJWA/);
+  assert.match(String(a5Track(bz({ trackingno: '632200000011', hpno: '0199999999' }), '60123000001')?.flag), /no telefon lain/);
+});
+
+// Susu Ajwa 3c: the same customer already keyed in PeningOrder within 7 days (or earlier in this run) is held.
+test('poDupe: a PeningOrder AJWA order with this phone keyed within 7 days is a hit; older or another phone is not', () => {
+  const keyed = [
+    { phone: '0123000001', sale: 'ON-1', at: '2026-12-02T03:00:00Z' },
+    { phone: '0123000001', sale: 'ON-0', at: '2026-11-20T03:00:00Z' },
+    { phone: '0199999999', sale: 'ON-2', at: '2026-12-05T03:00:00Z' },
+  ];
+  assert.equal(poDupe('60123000001', keyed, now)?.sale, 'ON-1');
+  assert.equal(poDupe('60123000001', keyed.slice(1), now), null);
+  assert.equal(poDupe('60111111111', keyed, now), null);
 });
 
 test('dupeHits: Bizapp "0" in productid2 means no second product (regression 2026-12-06)', () => {

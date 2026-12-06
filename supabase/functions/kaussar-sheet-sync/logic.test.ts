@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress, appendCheck } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress, appendCheck, boxCalc } from './logic.ts';
 
 // MYT = UTC+8, so '2026-12-06T01:56:00Z' is 06/12 09:56 MYT.
 const ev = (sg: string, st: string, iso: string) => ({ sg, st, at: new Date(iso) });
@@ -74,6 +74,22 @@ test('COD remitted: tick + remit time in MYT', () => {
   assert.equal(s.M, '04/12/2026 14:43');
 });
 
+// Susu Ajwa 2d: ✔ COD only on a Sampai row (a remit seen before the Delivered event waits for it).
+test('COD remit without a Delivered event yet: no tick until K is Sampai', () => {
+  const s = parcelState([pick], { at: new Date('2026-12-04T06:43:00Z') }, null, 'COD');
+  assert.equal(s.K, 'Dalam perjalanan');
+  assert.equal(s.L, '');
+  assert.equal(s.M, '');
+});
+
+// Susu Ajwa 2e: a CASH parcel that comes back keeps ✔ CASH / Rujuk Resit (the money was received).
+test('CASH return keeps ✔ CASH + Rujuk Resit, only J/K change', () => {
+  const s = parcelState([pick, ev('Returned', 'Parcel returned to sender', '2026-12-08T03:00:00Z')], null, null, 'CASH');
+  assert.equal(s.K, 'Return');
+  assert.equal(s.L, '✔ CASH');
+  assert.equal(s.M, 'Rujuk Resit');
+});
+
 test('CASH rows are ticked from the start', () => {
   const s = parcelState([], null, null, 'CASH');
   assert.equal(s.L, '✔ CASH');
@@ -140,6 +156,17 @@ test('newRow: CASH carries the receipt URL in I', () => {
   assert.equal(r[8], 'https://x/r.jpg');
   assert.equal(r[11], '✔ CASH');
   assert.equal(r[12], 'Rujuk Resit');
+});
+
+// Box row 2 = the owner's formulas (Susu Ajwa 2026-12-06): Collection = SUMIFS(E,D,"CASH") +
+// SUMIFS(E,D,"COD",K,"Sampai"); Return = SUMIFS(E,K,"Return"); Remaining = COD not Sampai/Return.
+// A CASH Return therefore counts in BOTH Collection and Return.
+test('boxCalc follows the sheet formulas, CASH Return in both Collection and Return', () => {
+  const r = (d: string, e: string, k: string) => ['', '', 'T' + Math.random(), d, e, '', '', '', '', '', k, '', '', '', ''];
+  const values: string[][] = [[], ['RM0.00'], [], [], [], [],
+    r('COD', 'RM299.00', 'Sampai'), r('COD', 'RM199.00', 'Dalam perjalanan'), r('COD', 'RM130.00', 'Return'),
+    r('CASH', 'RM199.00', 'Sampai'), r('CASH', 'RM99.00', 'Return'), ['', '', '', '', '', '', '', '', '', '', '', '', '', '', '']];
+  assert.deepEqual(boxCalc(values), { total: 926, collection: 597, returned: 229, remaining: 199, orders: 5 });
 });
 
 // appendCheck runs on the re-read after a live append (the proxy's own post-append lastDataRow is stale:
