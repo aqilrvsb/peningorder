@@ -83,7 +83,7 @@ test('kaussarItems: Gagal hantar J parsed (count, reason, DP); returns with reas
   assert.match(items[3].action, /^Parcel RETURN\. Call pelanggan/);
 });
 
-test('heldItems: data problems -> marketer fixes; GANTI / Bizapp pending / deferred -> owner only', () => {
+test('heldItems: data problems + Self Pickup FYI -> marketer; GANTI / Bizapp pending / deferred -> owner only', () => {
   const orders = new Map([['ON-20', o({ id_sale: 'ON-20', address_customer: 'LOT 5 KAMPUNG CONTOH', postcode_customer: '' })]]);
   const held = [
     { sale: 'ON-20', nama: 'A', staff: 'S-1', why: 'Alamat tiada poskod sah (dalam alamat & kolum poskod) — semak' },
@@ -95,7 +95,10 @@ test('heldItems: data problems -> marketer fixes; GANTI / Bizapp pending / defer
     { sale: 'ON-26', nama: 'G', staff: 'S-1', why: 'Self Pickup — AJWA dihantar HQ, semak' },
   ];
   const items = heldItems(held, orders, new Map());
-  assert.deepEqual(items.map((x) => x.key), ['A|ON-20|held|postcode', 'A|ON-21|held|phone', 'A|ON-22|held|price']);
+  assert.deepEqual(items.map((x) => x.key), ['A|ON-20|held|postcode', 'A|ON-21|held|phone', 'A|ON-22|held|price', 'A|ON-26|held|selfpickup']);
+  // Susu Ajwa 2026-12-06: Self Pickup is often a wrong courier pick — marketer gets an FYI, owner still decides.
+  assert.equal(items[3].action, 'Kurier dipilih Self Pickup — kalau silap, tukar kurier dalam PeningOrder (robot key pada run seterusnya). Kalau betul pelanggan ambil sendiri, maklumkan owner.');
+  assert.equal(items[3].address, undefined);
   assert.match(items[0].action, /^Order BELUM di-key: Alamat tiada poskod sah \(dalam alamat & kolum poskod\)\. Betulkan alamat & poskod dalam PeningOrder — robot key pada run seterusnya\.$/);
   assert.match(items[0].address || '', /LOT 5 KAMPUNG CONTOH/);
   assert.equal(items[1].address, undefined);

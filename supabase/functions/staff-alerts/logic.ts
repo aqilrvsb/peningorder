@@ -101,7 +101,7 @@ export function kaussarItems(fails: Row[], returns: Row[]): Item[] {
   return out;
 }
 
-// AJWA orders the robot held (latest live ajwa-keyin log). Marketer gets data fixes + dupes; the rest is owner-only.
+// AJWA orders the robot held (latest live ajwa-keyin log). Marketer gets data fixes + dupes + Self Pickup FYI; the rest is owner-only.
 const DATA: [RegExp, string, string][] = [
   [/^No telefon tidak sah/, 'phone', 'no telefon pelanggan'],
   [/^Alamat tiada poskod sah/, 'postcode', 'alamat & poskod'],
@@ -110,6 +110,7 @@ const DATA: [RegExp, string, string][] = [
   [/^Bundle tidak dikenali/, 'bundle', 'bundle'],
   [/^Mix luar jadual/, 'mix', 'bundle (mix susu/coco)'],
 ];
+const SELF_PICKUP = 'Kurier dipilih Self Pickup — kalau silap, tukar kurier dalam PeningOrder (robot key pada run seterusnya). Kalau betul pelanggan ambil sendiri, maklumkan owner.';
 const PO_DUPE = /^No telefon sama dengan (\S+?)(?: #\d+)? \((.*)\) dalam 7 hari/;
 const BZ_DUPE = /^Dupe \(pek sama\): (\S+) (\d\d)\/(\d\d)\/\d{4}\S* (.*?) #\d+$/;
 
@@ -128,6 +129,10 @@ export function heldItems(held: Row[], orders: Map<string, Row>, others: Map<str
         action: `Order BELUM di-key: ${why.replace(/ — semak$/, '')}. Betulkan ${d[2]} dalam PeningOrder — robot key pada run seterusnya.`,
         ...(d[1] === 'postcode' ? { address: addressOf(r) } : {}),
       });
+      continue;
+    }
+    if (/^Self Pickup/.test(why)) { // Susu Ajwa: often a wrong courier pick — marketer FYI; owner still decides fulfilment
+      out.push({ ...b, key: `A|${b.sale}|held|selfpickup`, red: false, problem: 'Order belum di-key in (robot tahan)', action: SELF_PICKUP });
       continue;
     }
     const p = PO_DUPE.exec(why);
