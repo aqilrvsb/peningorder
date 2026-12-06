@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups, sheetUpdateMessage } from './logic.ts';
 import type { AddrRow } from './logic.ts';
 import fs from 'node:fs';
 // Production passes the postcode table (my_postcodes = this public dataset).
@@ -241,4 +241,26 @@ test('kNews: only a parcel that just became Gagal hantar/Return is news', () => 
 
 test('remitGroups: one line per remit batch', () => {
   assert.deepEqual(remitGroups([{ at: '05/12/2026 14:43', jualan: 299 }, { at: '05/12/2026 14:43', jualan: 150 }]), [{ at: '05/12/2026 14:43', n: 2, total: 449 }]);
+});
+
+// Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): only the rows actually written to the sheet.
+test('sheetUpdateMessage: one line per written row, by row number; nothing when no cell was written', () => {
+  const m = sheetUpdateMessage(
+    [{ row: 120, sale: 'ON-9', nama: 'BARU UJIAN', K: 'Menunggu pickup' }],
+    [
+      { row: 80, sale: 'ON-5', nama: 'SITI UJIAN', from: 'Dalam perjalanan', K: 'Sampai', remit: '' },
+      { row: 40, sale: 'ON-2', nama: 'ALI UJIAN', from: 'Dalam perjalanan', K: 'Sampai', remit: '06/12/2026 10:00' },
+      { row: 60, sale: 'ON-3', nama: 'ABU UJIAN', from: 'Sampai', K: 'Sampai', remit: '06/12/2026 10:00' },
+      { row: 70, sale: 'ON-4', nama: 'AMI UJIAN', from: 'Gagal hantar', K: 'Gagal hantar', remit: '' },
+    ],
+  );
+  assert.equal(m, [
+    '📄 AL KAUSSAR sheet dikemas kini (5 baris)',
+    'Baris 40 ON-2 ALI UJIAN — Dalam perjalanan → Sampai · ✔ COD 06/12/2026 10:00',
+    'Baris 60 ON-3 ABU UJIAN — ✔ COD 06/12/2026 10:00',
+    'Baris 70 ON-4 AMI UJIAN — dikemas kini (Gagal hantar)',
+    'Baris 80 ON-5 SITI UJIAN — Dalam perjalanan → Sampai',
+    'Baris 120 ON-9 BARU UJIAN — baru ditambah (Menunggu pickup)',
+  ].join('\n'));
+  assert.equal(sheetUpdateMessage([], []), null);
 });

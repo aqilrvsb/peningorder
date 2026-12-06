@@ -6,8 +6,9 @@
 //   1. A5  — keyed orders without tracking: read HQ's J&T tracking from Bizapp and write it.
 //   2. A2-4 — Pending AJWA orders (no tracking, not pospada, not keyed): check, then key into
 //            Bizapp with the exact runbook combo + AWB note, then mark Shipped (A4).
-//   3. Report — saved to ops_automation_log; WhatsApp only when there is NEWS (keyed, tracking, a hold/flag
-//      not reported by the previous run, a new failed delivery or return, an error).
+//   3. Report — saved to ops_automation_log. Owner WhatsApp (2026-12-06): the orders keyed into Bizapp
+//      (report.ts keyedMessage) and, separately, owner decisions not reported by the previous run + errors
+//      (ajwaAlert). Problem parcels go to the marketers (staff-alerts) and the daily report.
 // ?daily=1 (pg_cron 23:20 MYT): the full daily AJWA + AL KAUSSAR report from the DB (report.ts), no Bizapp login.
 // Never keys anything it is unsure about: unknown mix/price, dupes, bad phone/address -> held.
 // A save whose result is unclear keeps bizapp_order_id='LOCK:<run>' and is NEVER retried automatically.
@@ -19,7 +20,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, OWN_AGENT, PID, P } from "./logic.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, type DailyData } from "./report.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
@@ -349,15 +350,18 @@ serve(async (req) => {
     out.errors.push(err(e));
   }
 
-  // Susu Ajwa report cadence: each run sends NEWS only (old holds were reported already; the full
-  // picture goes in the daily report after the 23:00 run).
-  const news = await runNews(admin, out, bundleIds).catch((e) => { out.errors.push(`berita: ${err(e)}`); return { held: out.held, flags: out.flags, locked: out.locked, fails: [], returns: [] }; });
-  report = await buildReport(admin, out, news);
+  // Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): the orders keyed into Bizapp, and separately
+  // the owner-only decisions not reported yet (changed/locked/holds incl. GANTI/flags) + errors. Problem
+  // parcels go to the marketers (staff-alerts) and the full picture to the 23:20 daily report.
+  const news = await runNews(admin, out).catch((e) => { out.errors.push(`berita: ${err(e)}`); return { held: out.held, flags: out.flags, locked: out.locked }; });
+  const names = Object.fromEntries(await staffNames(admin, [...out.keyed, ...out.changed, ...news.held, ...news.locked, ...news.flags].map((x: any) => x.staff)));
+  const t = mytNow();
+  const keyedMsg = dry ? null : keyedMessage(out.keyed, names);
+  const alert = ajwaAlert({ at: `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`, dry, changed: out.changed, locked: news.locked, held: news.held, flags: news.flags, errors: out.errors }, names);
+  report = [keyedMsg, alert].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
-  await admin.from("ops_automation_log").insert({ job: "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, fails: news.fails.length, returns: news.returns.length } } });
-  const worth = out.keyed.length || out.tracking.length || out.changed.length || out.errors.length ||
-    news.held.length || news.flags.length || news.locked.length || news.fails.length || news.returns.length;
-  const sent = worth ? await sendWa(admin, conf.notify_phone, report) : false;
+  await admin.from("ops_automation_log").insert({ job: "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
+  const sent = { keyed: keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false, alert: alert ? await sendWa(admin, conf.notify_phone, alert) : false };
   console.log("ajwa-keyin", JSON.stringify({ run, dry, keyed: out.keyed.length, held: out.held.length, tracking: out.tracking.length, errors: out.errors.length }));
   return json(out.errors.length && !out.keyed.length && !out.tracking.length ? 500 : 200, { ...summary, report, sent });
 });
@@ -374,61 +378,18 @@ async function staffNames(admin: any, ids: string[]): Promise<Map<string, string
   return new Map((data || []).map((p: any) => [p.idstaff, String(p.full_name || p.username || p.idstaff).split(" ")[0]]));
 }
 
-type News = { held: any[]; flags: any[]; locked: any[]; fails: any[]; returns: any[] };
+type News = { held: any[]; flags: any[]; locked: any[] };
 const rtsWhy = (nota: string) => ((/RTS \d\d\/\d\d: ([^|]*)$/.exec(String(nota || "")) || [])[1] || "Returned to Sender").trim();
 const who4 = (r: any) => ({ ...brief(r), phone: String(r.phone_customer || ""), trk: String(r.tracking_number || "").trim(),
   cod: String(r.type_payment || "").toUpperCase() === "CASH" ? 0 : Number(r.total_sale) || 0 });
 
-// News since the previous run of the same kind (live vs test): holds/flags/locks not reported yet, and
-// AJWA parcels that got a NEW failed attempt or turned Return (problem_at is stamped by a trigger
-// whenever jnt-track-sync writes a problem status).
-async function runNews(admin: any, o: any, bundleIds: string[]): Promise<News> {
+// Owner decisions not reported yet: holds/flags/locks that the previous run of the same kind (live vs
+// test) did not already list. Old ones stay in the 23:20 daily report until resolved.
+async function runNews(admin: any, o: any): Promise<News> {
   const { data: prev } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "ajwa-keyin").eq("dry", o.dry)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   const p = prev?.summary || {};
-  const n: News = { held: fresh(p.held, o.held), flags: fresh(p.flags, o.flags), locked: fresh(p.locked, o.locked), fails: [], returns: [] };
-  if (!bundleIds.length) return n;
-  const since = prev?.created_at || new Date(Date.now() - 5 * 3600_000).toISOString();
-  const { data, error } = await admin.from("customer_purchases")
-    .select("id_sale,name_customer,marketer_id_staff,phone_customer,tracking_number,total_sale,type_payment,seos,delivery_status,nota_staff")
-    .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).in("delivery_status", ["Shipped", "Return"]).gt("problem_at", since).limit(200);
-  if (error) throw error;
-  for (const r of data || []) {
-    if (r.delivery_status === "Return") { n.returns.push({ ...who4(r), why: rtsWhy(r.nota_staff) }); continue; }
-    const s = ajwaSeos(r.seos);
-    // "On Delivery hari ini" = J&T going out again, not a new failure.
-    if (s.kind === "call" && !s.today) n.fails.push({ ...who4(r), fails: s.fails, text: s.text });
-  }
-  return n;
-}
-
-async function buildReport(admin: any, o: any, n: News): Promise<string> {
-  const names = await staffNames(admin, [...o.keyed, ...n.held, ...o.tracking, ...o.changed, ...n.locked, ...n.flags, ...n.fails, ...n.returns].map((x: any) => x.staff));
-  const who = (x: any) => `${x.sale} ${x.nama} (${names.get(x.staff) || x.staff || "-"})`;
-  const t = mytNow();
-  const L: string[] = [`🤖 *AJWA auto key-in* ${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}${o.dry ? "\n🧪 *UJIAN — tiada order disimpan ke Bizapp*" : ""}`];
-  const need = [...o.changed.map((x: any) => `• ${who(x)} — mix/harga berubah selepas key-in #${x.bizId}: ${x.was} → ${x.now}`),
-    ...n.locked.map((x: any) => `• ${who(x)} — ${x.why}`),
-    ...n.held.map((x: any) => `• ${who(x)} — ${x.why}`),
-    ...n.flags.map((x: any) => `• ${who(x)} — ${x.why}`)];
-  if (need.length) L.push("", "⚠️ *Perlu keputusan / semak*", ...need);
-  if (o.keyed.length) {
-    L.push("", `✅ *${o.dry ? "Akan" : "Dah"} key in Bizapp* (${o.keyed.length})`);
-    for (const k of o.keyed) L.push(`• ${who(k)} #${k.bizId} — ${k.mix} → ${k.combo} — ${k.jenis} RM${Number(k.price).toFixed(0)}`);
-  }
-  if (o.tracking.length) {
-    L.push("", `🚚 *Tracking HQ ${o.dry ? "dijumpai" : "ditulis"}* (${o.tracking.length})`);
-    for (const k of o.tracking) L.push(`• ${who(k)} #${k.bizId} → ${k.trk}`);
-  }
-  const pay = (c: number) => (c > 0 ? `COD RM${c.toFixed(0)}` : "POS");
-  if (n.fails.length) L.push("", `📞 *Gagal hantar baru — perlu call* (${n.fails.length})`,
-    ...n.fails.map((x: any) => `${x.fails >= 2 ? "🔴" : "•"} ${who(x)} ${x.phone} — ${x.trk} — ${pay(x.cod)} — Gagal ${x.fails}x: ${x.text}`));
-  if (n.returns.length) L.push("", `↩️ *Return baru* (${n.returns.length})`, ...n.returns.map((x: any) => `• ${who(x)} ${x.trk} — ${x.why}`));
-  if (o.errors.length) L.push("", "❗ *Ralat*", ...o.errors.slice(0, 8).map((e: string) => `• ${e}`));
-  const old = (o.held.length - n.held.length) + (o.locked.length - n.locked.length) + (o.flags.length - n.flags.length);
-  if (old > 0) L.push("", `ℹ️ ${old} perkara lain masih sama seperti run lepas (sudah dilapor) — senarai penuh dalam laporan harian 23:20.`);
-  if (L.length === 1) L.push("", "Tiada berita baru.");
-  return L.join("\n");
+  return { held: fresh(p.held, o.held), flags: fresh(p.flags, o.flags), locked: fresh(p.locked, o.locked) };
 }
 
 // ---- Full daily report (after the 23:00 run) -------------------------------------------------------

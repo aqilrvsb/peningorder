@@ -8,7 +8,8 @@
 //   2. KAUSSAR orders with tracking (not Cancelled) -> their ParcelDaily webhook events and COD remits.
 //   3. J&T failure reason + DP from tracking.my, only for parcels that are Gagal hantar / Return.
 //   4. Append orders whose tracking is not in C (A..M, inside the Table); patch B/J..M of existing rows.
-//   5. Re-read and check the box (rows 1-3) against the rows; report to ops_automation_log + WhatsApp.
+//   5. Re-read and check the box (rows 1-3) against the rows; report to ops_automation_log. Owner WhatsApp:
+//      every row written this run (logic.ts sheetUpdateMessage) + an alarm for errors / box mismatch.
 // Never writes rows 1-6, column N (Finance) or O, and never deletes a row (the proxy enforces this too).
 //
 // Auth: header x-cron-secret = platform_secrets.cron_secret. ?dry=1 = read and compute only.
@@ -16,7 +17,7 @@
 // ?target=test = the private test copy of the sheet (always written, unless ?dry=1).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parcelState, newRow, cellPatches, appendCheck, boxCalc, sheetStats, kNews, remitGroups, makeGaz, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block, type Gaz } from "./logic.ts";
+import { parcelState, newRow, cellPatches, appendCheck, boxCalc, sheetStats, sheetUpdateMessage, makeGaz, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block, type Gaz } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000;
@@ -66,6 +67,7 @@ serve(async (req) => {
     fails: [] as any[], orphans: [] as string[], dupes: [] as string[], box: null as any, stats: null as any, errors: [] as string[],
   };
   let report = "";
+  const written = new Set<number>(); // rows patched for real this run (the owner message lists only these)
   try {
     if (!sheet.url || !sheet.secret) throw new Error("kaussar_sheet belum disetup");
     const proxy = async (op: string, extra: Record<string, unknown> = {}) => {
@@ -188,9 +190,10 @@ serve(async (req) => {
       const p = cellPatches(rowNo, c, s);
       if (!p.length) continue;
       blocks.push(...p.map((b) => ({ ...b, trk: w.trk }))); // the proxy refuses a block whose row no longer holds trk
-      out.patched.push({ ...w.who, row: rowNo });
+      const remit = s.L === "✔ COD" && c[11] !== "✔ COD" ? s.M : "";
+      out.patched.push({ ...w.who, row: rowNo, from: c[10] || "-", K: s.K, remit });
       if (c[10] !== s.K) out.changes.push({ ...w.who, row: rowNo, from: c[10] || "-", to: s.K, J: s.J }); // J = reason, for staff-alerts
-      if (s.L === "✔ COD" && c[11] !== "✔ COD") out.remits.push({ ...w.who, row: rowNo, jualan: money(c[4]), at: s.M });
+      if (remit) out.remits.push({ ...w.who, row: rowNo, jualan: money(c[4]), at: s.M });
     }
 
     // ---- 5. Write -----------------------------------------------------------------------------
@@ -204,7 +207,10 @@ serve(async (req) => {
       }
       for (let i = 0; i < blocks.length; i += 200) {
         try {
-          const wr = await proxy("write", { blocks: blocks.slice(i, i + 200) });
+          const part = blocks.slice(i, i + 200);
+          const wr = await proxy("write", { blocks: part });
+          const skipped = new Set((wr.skipped || []).map((k: any) => Number(k.row)));
+          for (const b of part) if (!skipped.has(b.row)) written.add(b.row);
           for (const k of wr.skipped || []) out.errors.push(`Baris ${k.row} bukan lagi ${k.trk} (jumpa "${k.found}") — tidak ditulis, run seterusnya cuba semula`);
         } catch (e) { out.errors.push(`Kemas kini gagal: ${err(e)}`); }
       }
@@ -222,14 +228,18 @@ serve(async (req) => {
     out.errors.push(err(e));
   }
 
-  // Susu Ajwa report cadence: a message only for news (new remit batch, new failure/return, errors,
-  // box mismatch); rows added and other status changes go in the daily report after 23:00.
-  const news = kNews(out.changes, out.appended, out.fails);
-  report = await buildReport(admin, out, news);
+  // Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): every row written to the sheet this run
+  // (logic.ts sheetUpdateMessage), and separately an alarm for errors / box mismatch. Failed and returned
+  // parcels go to the marketers (staff-alerts) and the 23:20 daily report.
+  const update = dry || target ? null : sheetUpdateMessage(out.appended, out.patched.filter((p: any) => written.has(p.row)));
+  const alarm = out.errors.length || (out.box && !out.box.ok) ? await buildReport(admin, out) : null;
+  report = [update, alarm].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
-  await admin.from("ops_automation_log").insert({ job: "kaussar-sheet-sync", dry, summary: { ...summary, report } });
-  const worth = out.remits.length || news.fails.length || news.returns.length || out.errors.length || (out.box && !out.box.ok);
-  const sent = worth && !target ? await sendWa(admin, conf.notify_phone, report) : false;
+  await admin.from("ops_automation_log").insert({ job: "kaussar-sheet-sync", dry, summary: { ...summary, report, written: written.size } });
+  const sent = {
+    update: update ? await sendWa(admin, conf.notify_phone, update) : false,
+    alarm: alarm && !target ? await sendWa(admin, conf.notify_phone, alarm) : false,
+  };
   console.log("kaussar-sheet-sync", JSON.stringify({ dry, target: out.target, appended: out.appended.length, patched: out.patched.length, errors: out.errors.length }));
   return json(out.errors.length && !out.appended.length && !out.patched.length ? 500 : 200, { ...summary, report, sent });
 });
@@ -290,16 +300,8 @@ function failOf(evIn: TEv[]): Fail {
 }
 
 // ---- Report (Malay, runbook Part C) ---------------------------------------------------------------
-async function staffNames(admin: any, ids: string[]): Promise<Map<string, string>> {
-  const uniq = [...new Set(ids.filter(Boolean))];
-  if (!uniq.length) return new Map();
-  const { data } = await admin.from("profiles").select("idstaff,full_name,username").in("idstaff", uniq);
-  return new Map((data || []).map((p: any) => [p.idstaff, String(p.full_name || p.username || p.idstaff).split(" ")[0]]));
-}
-
-async function buildReport(admin: any, o: any, n: { fails: any[]; returns: any[] }): Promise<string> {
-  const names = await staffNames(admin, [...o.appended, ...o.changes, ...o.remits, ...o.fails].map((x: any) => x.staff));
-  const who = (x: any) => `${x.sale} ${x.nama} (${names.get(x.staff) || x.staff || "-"})`;
+// Alarm only (errors / box mismatch); sent when one of them is present.
+async function buildReport(admin: any, o: any): Promise<string> {
   const t = mytNow();
   const L: string[] = [`🧾 *AL KAUSSAR sheet* ${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}` +
     (o.target === "test" ? "\n🧪 *Salinan ujian*" : "") + (o.dry ? "\n🧪 *UJIAN — sheet tidak diubah*" : "")];
@@ -310,16 +312,7 @@ async function buildReport(admin: any, o: any, n: { fails: any[]; returns: any[]
       `• Jualan ${rm(s.total)} vs ${rm(c.total)} · Collection ${rm(s.collection)} vs ${rm(c.collection)}`,
       `• Return ${rm(s.returned)} vs ${rm(c.returned)} · Remaining ${rm(s.remaining)} vs ${rm(c.remaining)}`);
   }
-  const pay = (c: number) => (c > 0 ? `COD RM${Number(c).toFixed(0)}` : "CASH");
-  if (n.fails.length) L.push("", `📞 *Gagal hantar baru — perlu call* (${n.fails.length})`, ...n.fails.map((x: any) => `• ${who(x)} ${x.phone || ""} — ${x.trk} — ${pay(x.cod)} — ${x.J}`));
-  if (n.returns.length) L.push("", `↩️ *Return baru* (${n.returns.length})`, ...n.returns.map((x: any) => `• ${who(x)} ${x.trk}`));
-  if (o.remits.length) {
-    L.push("", "💰 *COD diremit*", ...remitGroups(o.remits).map((b) => `• ${b.at} — ${b.n} order — ${rm(b.total)}`), ...o.remits.map((x: any) => `   ◦ ${who(x)} ${rm(x.jualan)}`));
-  }
-  const other = o.appended.length + o.changes.length - n.fails.length - n.returns.length;
-  if (other > 0) L.push("", `ℹ️ Lain-lain run ini: ${o.appended.length} baris baru, ${o.changes.length} status berubah — butiran dalam laporan harian 23:20.`);
-  if (o.box?.ok) L.push("", `✅ Kotak atas betul: ${o.box.calc.orders} order, Jualan ${rm(o.box.calc.total)}, Collection ${rm(o.box.calc.collection)}, Remaining ${rm(o.box.calc.remaining)}`);
-  L.push("🔒 Kolum Finance tidak disentuh.");
+  L.push("", "🔒 Kolum Finance tidak disentuh.");
   if (o.orphans.length) L.push("", `❔ *Tracking dalam sheet tiada dalam PeningOrder* (${o.orphans.length}): ${o.orphans.slice(0, 10).join(", ")}`);
   if (o.dupes.length) L.push("", `❔ *Tracking berulang dalam sheet*: ${o.dupes.slice(0, 10).join(", ")}`);
   return L.join("\n");

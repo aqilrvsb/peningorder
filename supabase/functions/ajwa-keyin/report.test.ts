@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -95,4 +95,37 @@ test('buildDaily: KAUSSAR part has remit batches, Tunggu remit, box and the Fina
 
 test('buildDaily: without KAUSSAR data it says so instead of inventing numbers', () => {
   assert.match(buildDaily(base()), /AL KAUSSAR.*tiada run sheet/s);
+});
+
+// Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): only the orders keyed into Bizapp.
+test('keyedMessage: header + one line per keyed order in the owner format; nothing when none keyed', () => {
+  const names = { 'PO-1': 'Ali' };
+  const m = keyedMessage([
+    { sale: 'ON-1', nama: 'SITI UJIAN', staff: 'PO-1', combo: 'Susu 2 + Coco 1 + nota "AWB X"', price: 120, jenis: 'CODK', bizId: '555' },
+    { sale: 'ON-2', nama: 'ALI UJIAN', staff: 'PO-9', combo: 'Susu 1', price: 89.9, jenis: 'POS', bizId: '556' },
+    { sale: 'ON-3', nama: 'ABU UJIAN', staff: '', combo: 'Coco 1', price: 60, jenis: 'POS', bizId: '557' },
+  ], names);
+  assert.equal(m, [
+    '✅ AJWA siap key-in Bizapp (3 order)',
+    'ON-1 SITI UJIAN (Ali) — Susu 2 + Coco 1 + nota "AWB X" — RM120 CODK — #555',
+    'ON-2 ALI UJIAN (PO-9) — Susu 1 — RM89.90 POS — #556',
+    'ON-3 ABU UJIAN (-) — Coco 1 — RM60 POS — #557',
+  ].join('\n'));
+  assert.equal(keyedMessage([], names), null);
+});
+
+// Owner-only decisions stay as before (still open with the owner); fails/returns/tracking go to the team + daily report.
+test('ajwaAlert: only decision items and errors; nothing when there are none', () => {
+  const names = { 'PO-1': 'Ali' };
+  const w = { sale: 'ON-1', nama: 'SITI UJIAN', staff: 'PO-1' };
+  const base = { at: '06/12 15:00', dry: false, changed: [], locked: [], held: [], flags: [], errors: [] as string[] };
+  assert.equal(ajwaAlert(base, names), null);
+  const m = ajwaAlert({ ...base, held: [{ ...w, why: 'GANTI — key in manual' }], changed: [{ ...w, bizId: '555', was: '2 susu', now: '3 susu' }], errors: ['Bizapp login gagal'] }, names)!;
+  assert.ok(m.startsWith('🤖 *AJWA auto key-in* 06/12 15:00'));
+  assert.ok(m.includes('⚠️ *Perlu keputusan / semak*'));
+  assert.ok(m.includes('• ON-1 SITI UJIAN (Ali) — mix/harga berubah selepas key-in #555: 2 susu → 3 susu'));
+  assert.ok(m.includes('• ON-1 SITI UJIAN (Ali) — GANTI — key in manual'));
+  assert.ok(m.includes('❗ *Ralat*\n• Bizapp login gagal'));
+  assert.ok(!m.includes('key in Bizapp*'), 'keyed orders are their own message');
+  assert.match(ajwaAlert({ ...base, dry: true, errors: ['x'] }, names)!, /UJIAN — tiada order disimpan/);
 });

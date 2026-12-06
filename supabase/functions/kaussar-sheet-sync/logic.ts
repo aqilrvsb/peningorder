@@ -167,3 +167,17 @@ export function remitGroups(remits: { at: string; jualan: number }[]) {
   for (const r of remits) { const b = m.get(r.at) || { at: r.at, n: 0, total: 0 }; b.n++; b.total += Number(r.jualan) || 0; m.set(r.at, b); }
   return [...m.values()];
 }
+
+// Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa): every row actually written this run.
+// remit = remit time when column L turned "✔ COD" this run.
+export function sheetUpdateMessage(
+  appended: { row: number | string; sale: string; nama: string; K: string }[],
+  patched: { row: number; sale: string; nama: string; from: string; K: string; remit?: string }[],
+): string | null {
+  const lines = [
+    ...appended.map((a) => ({ ...a, text: `baru ditambah (${a.K})` })),
+    ...patched.map((p) => ({ ...p, text: p.from !== p.K ? `${p.from} → ${p.K}${p.remit ? ` · ✔ COD ${p.remit}` : ''}` : p.remit ? `✔ COD ${p.remit}` : `dikemas kini (${p.K})` })),
+  ].sort((a, b) => Number(a.row) - Number(b.row));
+  if (!lines.length) return null;
+  return [`📄 AL KAUSSAR sheet dikemas kini (${lines.length} baris)`, ...lines.map((l) => `Baris ${l.row} ${l.sale} ${l.nama} — ${l.text}`)].join('\n');
+}

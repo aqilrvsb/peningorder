@@ -109,3 +109,29 @@ export function buildDaily(d: DailyData): string {
   }
   return L.join('\n');
 }
+
+// ---- Owner's WhatsApp per run (2026-12-06, owner via Susu Ajwa) ------------------------------------
+// The owner gets the AJWA orders keyed into Bizapp; problem parcels go to the marketers (staff-alerts)
+// and the 23:20 daily report.
+const rmP = (n: number) => { const v = Number(n) || 0; return `RM${Number.isInteger(v) ? v : v.toFixed(2)}`; };
+const staffOf = (names: Record<string, string>, staff: string) => names[staff] || staff || '-';
+
+export function keyedMessage(keyed: (Who & { combo: string; price: number; jenis: string; bizId: string })[], names: Record<string, string>): string | null {
+  if (!keyed.length) return null;
+  return [`✅ AJWA siap key-in Bizapp (${keyed.length} order)`,
+    ...keyed.map((k) => `${k.sale} ${k.nama} (${staffOf(names, k.staff)}) — ${k.combo} — ${rmP(k.price)} ${k.jenis} — #${k.bizId}`)].join('\n');
+}
+
+// Owner-only decisions (mix/price changed after key-in, unclear saves, holds incl. GANTI, flags) and errors.
+type Why = Who & { why: string };
+export function ajwaAlert(o: { at: string; dry: boolean; changed: (Who & { bizId: string; was: string; now: string })[]; locked: Why[]; held: Why[]; flags: Why[]; errors: string[] },
+  names: Record<string, string>): string | null {
+  const who = (x: Who) => `${x.sale} ${x.nama} (${staffOf(names, x.staff)})`;
+  const need = [...o.changed.map((x) => `• ${who(x)} — mix/harga berubah selepas key-in #${x.bizId}: ${x.was} → ${x.now}`),
+    ...[...o.locked, ...o.held, ...o.flags].map((x) => `• ${who(x)} — ${x.why}`)];
+  if (!need.length && !o.errors.length) return null;
+  const L = [`🤖 *AJWA auto key-in* ${o.at}${o.dry ? '\n🧪 *UJIAN — tiada order disimpan ke Bizapp*' : ''}`];
+  if (need.length) L.push('', '⚠️ *Perlu keputusan / semak*', ...need);
+  if (o.errors.length) L.push('', '❗ *Ralat*', ...o.errors.slice(0, 8).map((e) => `• ${e}`));
+  return L.join('\n');
+}
