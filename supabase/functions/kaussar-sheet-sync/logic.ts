@@ -105,6 +105,17 @@ export function cellPatches(rowNo: number, current: string[], want: ParcelState)
   return blocks;
 }
 
+// After a live append, on a fresh read: the Table must end at the last data row and every appended
+// tracking must be in column C of the row the proxy reported.
+export function appendCheck(read: { values: string[][]; tableEnd: number; lastDataRow: number }, appended: { row: number; trk: string }[]): string[] {
+  const errs: string[] = [];
+  if (read.tableEnd !== read.lastDataRow) errs.push(`Table berakhir di baris ${read.tableEnd} tapi data di baris ${read.lastDataRow} — semak filter sheet`);
+  for (const a of appended) {
+    if (String(read.values[a.row - 1]?.[2] ?? '').trim() !== a.trk) errs.push(`Baris baru ${a.trk} tiada di baris ${a.row} selepas ditambah — semak sheet`);
+  }
+  return errs;
+}
+
 // Address tidy — keep IDENTICAL to bzAddress in ../ajwa-keyin/logic.ts (functions deploy self-contained).
 export const sheetAddress = (r: AddrRow) => bzAddress(r);
 

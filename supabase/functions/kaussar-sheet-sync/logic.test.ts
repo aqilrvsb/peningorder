@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress, appendCheck } from './logic.ts';
 
 // MYT = UTC+8, so '2026-12-06T01:56:00Z' is 06/12 09:56 MYT.
 const ev = (sg: string, st: string, iso: string) => ({ sg, st, at: new Date(iso) });
@@ -140,6 +140,28 @@ test('newRow: CASH carries the receipt URL in I', () => {
   assert.equal(r[8], 'https://x/r.jpg');
   assert.equal(r[11], '✔ CASH');
   assert.equal(r[12], 'Rujuk Resit');
+});
+
+// appendCheck runs on the re-read after a live append (the proxy's own post-append lastDataRow is stale:
+// SpreadsheetApp still sees the sheet as it was before the Sheets-API append in the same execution).
+const sheetOf = (rows: Record<number, string>, lastRow: number) => {
+  const values: string[][] = [];
+  for (let r = 1; r <= lastRow; r++) values.push(['', '', rows[r] ?? '']);
+  return values;
+};
+test('appendCheck: appended rows read back at their rows, inside the Table -> no error', () => {
+  const values = sheetOf({ 7: 'A1', 8: 'T1', 9: 'T2' }, 9);
+  assert.deepEqual(appendCheck({ values, tableEnd: 9, lastDataRow: 9 }, [{ row: 8, trk: 'T1' }, { row: 9, trk: 'T2' }]), []);
+});
+test('appendCheck: the Table ending above the data is reported', () => {
+  const values = sheetOf({ 7: 'A1', 8: 'T1' }, 8);
+  assert.deepEqual(appendCheck({ values, tableEnd: 7, lastDataRow: 8 }, [{ row: 8, trk: 'T1' }]),
+    ['Table berakhir di baris 7 tapi data di baris 8 — semak filter sheet']);
+});
+test('appendCheck: an appended tracking missing from its row is reported', () => {
+  const values = sheetOf({ 7: 'A1', 8: 'X9' }, 8);
+  assert.deepEqual(appendCheck({ values, tableEnd: 8, lastDataRow: 8 }, [{ row: 8, trk: 'T1' }]),
+    ['Baris baru T1 tiada di baris 8 selepas ditambah — semak sheet']);
 });
 
 test('sheetAddress matches the AJWA tidy rules', () => {
