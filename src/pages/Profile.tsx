@@ -377,7 +377,8 @@ const Profile: React.FC = () => {
     try {
       const { error } = await supabase
         .from('profiles')
-        .update({ whatsapp_number: whatsappNumber })
+        // Marketers: keep both columns in step so Team Management / HR (whatsapp first) show the new number too.
+        .update(isMarketer ? { whatsapp_number: whatsappNumber, whatsapp: whatsappNumber } : { whatsapp_number: whatsappNumber })
         .eq('id', profile?.id);
 
       if (error) throw error;
