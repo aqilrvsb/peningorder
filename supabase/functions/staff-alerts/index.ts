@@ -6,7 +6,7 @@
 // so they change it themselves. Sends only when .staff_alerts_live is true. ?dry=1 = build the messages, send nothing.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, type Item } from "./logic.ts";
+import { ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, phoneChanges, ownerPhoneMessage, type Item } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const WA_SEND = "https://dev-muse-automaton-production.up.railway.app/api/send";
@@ -33,7 +33,7 @@ serve(async (req) => {
   const now = mytNow(), today = now.slice(0, 10), hour = Number(now.slice(11, 13));
   const inWindow = hour >= 8 && hour < 22;
   const dry = url.searchParams.get("dry") === "1" || conf.staff_alerts_live !== true || !inWindow;
-  const out = { dry, inWindow, items: 0, noPhone: {} as Record<string, number>, sent: [] as any[], errors: [] as string[] };
+  const out: any = { dry, inWindow, items: 0, noPhone: {} as Record<string, number>, sent: [] as any[], errors: [] as string[] };
 
   try {
     // Number = the marketer's own Profile "No. WhatsApp" (they change it there), else the owner-given one.
@@ -108,6 +108,18 @@ serve(async (req) => {
     const sent = new Map<string, string>();
     const { data: led } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "staff-alerts").eq("dry", false).gte("created_at", ago(30 * 24)).order("created_at", { ascending: true }).limit(1000);
     for (const l of led || []) for (const s of l.summary?.sent || []) if (s.ok) for (const k of s.keys || []) if (!sent.has(k)) sent.set(k, mytYmd(l.created_at));
+
+    // Owner hears about any alert-number change (Susu Ajwa guard). Baseline = numbers of the last live run;
+    // if the owner message fails, keep the old number in the baseline so the next run tells them again.
+    const prevPhones = [...(led || [])].reverse().find((l: any) => l.summary?.phones)?.summary?.phones;
+    const changes = phoneChanges(prevPhones, phones);
+    out.phones = { ...phones };
+    if (changes.length) {
+      out.phoneChanges = changes.map((c) => c.staff);
+      const told = dry ? false : await sendWa(admin, String(conf.notify_phone || ""), ownerPhoneMessage(changes, names));
+      out.ownerTold = told;
+      if (!told) for (const c of changes) out.phones[c.staff] = c.from;
+    }
 
     for (const x of items) if (!String(phones[x.staff] || "").trim() && !sent.has(x.key)) out.noPhone[x.staff || "-"] = (out.noPhone[x.staff || "-"] || 0) + 1;
     const per = pickNew(items, phones, sent, today, hour < 12);

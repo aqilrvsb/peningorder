@@ -1,7 +1,7 @@
 // Per-marketer problem alerts (Susu Ajwa rules, 2026-12-06). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, type Item } from './logic.ts';
+import { reasonAction, ajwaItems, kaussarItems, heldItems, changedItems, pospadaItems, pickNew, staffMessages, dupeOthers, staffPhone, phoneChanges, ownerPhoneMessage, type Item } from './logic.ts';
 
 test('staffPhone: the marketer\'s own Profile number wins (they can change it); owner-given number is the fallback', () => {
   assert.equal(staffPhone('60120000009', '60110000001'), '60120000009');
@@ -11,6 +11,21 @@ test('staffPhone: the marketer\'s own Profile number wins (they can change it); 
   assert.equal(staffPhone(null, '0110000001'), '60110000001');
   assert.equal(staffPhone('123', '60110000001'), '60110000001');
   assert.equal(staffPhone('', ''), '');
+});
+
+test('phoneChanges: owner is told when a marketer\'s alert number changes (Susu Ajwa guard); first run = baseline only', () => {
+  assert.deepEqual(phoneChanges(undefined, { 'S-1': '60110000001' }), []);
+  assert.deepEqual(phoneChanges({ 'S-1': '60110000001', 'S-2': '60110000002' }, { 'S-1': '60110000001', 'S-2': '60110000009', 'S-3': '60110000003' }),
+    [{ staff: 'S-2', from: '60110000002', to: '60110000009' }]);
+  const m = ownerPhoneMessage([{ staff: 'S-2', from: '60110000002', to: '60110000009' }, { staff: 'S-4', from: '60110000004', to: '' }], new Map([['S-2', 'Arif']]));
+  assert.equal(m, [
+    'ℹ️ *No. WhatsApp alert marketer ditukar*',
+    '',
+    '• Arif: 60110000002 → 60110000009',
+    '• S-4: 60110000004 → (tiada nombor sah)',
+    '',
+    'Alert order bermasalah kini dihantar ke nombor baru.',
+  ].join('\n'));
 });
 
 const TODAY = '2026-12-06';

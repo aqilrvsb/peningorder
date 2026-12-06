@@ -111,6 +111,17 @@ const msisdn = (v: unknown) => {
 };
 export const staffPhone = (profileNumber: unknown, fallback: unknown) => msisdn(profileNumber) || msisdn(fallback);
 
+// Susu Ajwa guard: alerts carry customer data, so the owner is told whenever a marketer's alert number changes.
+// prev = numbers used by the last live run (undefined on the first run = baseline only, nothing to report).
+export function phoneChanges(prev: Record<string, string> | undefined, now: Record<string, string>) {
+  if (!prev) return [];
+  return Object.keys(now).filter((s) => s in prev && prev[s] !== now[s]).map((s) => ({ staff: s, from: prev[s], to: now[s] }));
+}
+export const ownerPhoneMessage = (changes: { staff: string; from: string; to: string }[], names: Map<string, string>) =>
+  ['ℹ️ *No. WhatsApp alert marketer ditukar*', '',
+    ...changes.map((c) => `• ${names.get(c.staff) || c.staff}: ${c.from || '(tiada)'} → ${c.to || '(tiada nombor sah)'}`),
+    '', 'Alert order bermasalah kini dihantar ke nombor baru.'].join('\n');
+
 // AJWA orders the robot held (latest live ajwa-keyin log). Marketer gets data fixes + dupes + Self Pickup FYI; the rest is owner-only.
 const DATA: [RegExp, string, string][] = [
   [/^No telefon tidak sah/, 'phone', 'no telefon pelanggan'],
