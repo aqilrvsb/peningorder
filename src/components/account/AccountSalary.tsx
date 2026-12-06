@@ -29,7 +29,7 @@ const wrapVal = (v: React.ReactNode) => <span className="whitespace-normal">{v}<
 // Summary-card icon per label (presentation only).
 const CARD_ICON: Record<string, React.ElementType> = {
   'Total Sales': DollarSign, 'Total Return': RotateCcw, 'Total Commission': Coins, 'Komisyen %': Percent,
-  'Total Collection': Wallet, 'Total Nett Sales': DollarSign, 'Total Gross Profit': TrendingUp, 'Baki Profit': PiggyBank,
+  'Total Collection': Wallet, 'Total Nett Sales': DollarSign, 'Total Gross Profit': TrendingUp, 'Total Gross Profit (PNL)': TrendingUp,'Baki Profit': PiggyBank,
 };
 
 interface InvoiceSettings {
@@ -866,8 +866,11 @@ const AccountSalary: React.FC = () => {
       out.push({ label: 'Komisyen %', value: pctOf(totals.commission, totalBasis), color: 'slate' });
       return out;
     }
-    out.push({ label: basisIsCollection ? 'Total Collection' : 'Total Nett Sales', value: fmtRM(basisIsCollection ? totals.collection : totals.nettSales), color: basisIsCollection ? 'green' : 'blue' });
-    if (isProfitSharing) out.push({ label: 'Total Gross Profit', value: fmtRM(totals.base), color: 'blue' });
+    // With bundle-% groups (e.g. Ajwa) the PNL Collection leaves those bundles out, so the card shows
+    // every collected order (= the Collection column); Gross Profit stays PNL-only (owner 2026-12-06).
+    const cardColl = productRules.length ? totals.allCollection : totals.collection;
+    out.push({ label: basisIsCollection ? 'Total Collection' : 'Total Nett Sales', value: fmtRM(basisIsCollection ? cardColl : totals.nettSales), color: basisIsCollection ? 'green' : 'blue' });
+    if (isProfitSharing) out.push({ label: productRules.length ? 'Total Gross Profit (PNL)' : 'Total Gross Profit', value: fmtRM(totals.base), color: 'blue' });
     out.push(...ruleCards);
     out.push({ label: showNettComm ? 'Total Commission Collection' : 'Total Commission', value: fmtRM(totals.commission), color: 'amber' });
     if (showNettComm) out.push({ label: 'Total Commission Nett Sales', value: fmtRM(totals.commissionNett), color: 'purple' });
