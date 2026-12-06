@@ -7,7 +7,7 @@ export type Item = {
   key: string; staff: string; src: 'AJWA' | 'AL KAUSSAR';
   sale: string; nama: string; phone: string; trk: string; cod: number;
   problem: string; action: string; red: boolean;
-  address?: string; remind?: boolean; reminder?: boolean;
+  address?: string; remind?: boolean; reminder?: boolean; pospada?: boolean;
 };
 type Row = Record<string, any>;
 
@@ -179,7 +179,7 @@ export function pospadaItems(rows: (Row & { src: Item['src'] })[], todayYmd: str
   return rows.filter((r) => r.delivery_status === 'Pending' && !str(r.tracking_number) && str(r.pospada_date) && str(r.pospada_date).slice(0, 10) < todayYmd)
     .map((r) => {
       const d = str(r.pospada_date).slice(0, 10);
-      return { ...base(r, r.src), key: `${r.src === 'AJWA' ? 'A' : 'K'}|${str(r.id_sale)}|pospada|${d}`, red: false,
+      return { ...base(r, r.src), key: `${r.src === 'AJWA' ? 'A' : 'K'}|${str(r.id_sale)}|pospada|${d}`, red: false, pospada: true,
         problem: `Pospada ${ddmm(d)} dah lepas`, action: `Tarikh pospada ${ddmm(d)} dah lepas — tekan Process atau tukar tarikh.` };
     });
 }
@@ -203,13 +203,23 @@ export function pickNew(items: Item[], phones: Record<string, string>, sent: Map
 }
 
 export function staffMessage(name: string, items: Item[], when: string): string {
-  const L = [`⚠️ *Order bermasalah — ${name}* (${when})`, `${items.length} order perlu tindakan:`];
-  for (const x of items) {
-    L.push('', `${x.red ? '🔴' : '•'} ${x.sale} ${x.nama} — ${x.trk ? `Tracking ${x.trk} — ` : ''}${x.cod > 0 ? `COD RM${x.cod.toFixed(0)}` : 'Sudah bayar'} (${x.src})`);
-    if (x.phone) L.push(`Tel: ${x.phone}`);
-    L.push(`${x.reminder ? '🔔 Peringatan: ' : ''}${x.problem}`);
-    if (x.address) L.push(`Alamat sekarang: ${x.address}`);
-    L.push(`👉 ${x.action}`);
+  // Owner format (2026-12-06): counts first, then one section each for AJWA, AL KAUSSAR, overdue pospada.
+  const groups: [string, string, Item[]][] = [
+    ['Order AJWA', 'AJWA', items.filter((x) => !x.pospada && x.src === 'AJWA')],
+    ['Order AL KAUSSAR', 'AL KAUSSAR', items.filter((x) => !x.pospada && x.src === 'AL KAUSSAR')],
+    ['Order Pospada Dah Lepas', 'POSPADA DAH LEPAS', items.filter((x) => x.pospada)],
+  ].filter(([, , g]) => (g as Item[]).length) as [string, string, Item[]][];
+  const L = [`⚠️ *Order bermasalah — ${name}* (${when})`, '', ...groups.map(([label, , g]) => `${g.length} ${label}`)];
+  for (const [, head, g] of groups) {
+    L.push('', `━━━ *${head}* ━━━`);
+    g.forEach((x, i) => {
+      L.push('', `${i + 1}. ${x.red ? '🔴 ' : ''}${x.sale} ${x.nama}${x.pospada ? ` (${x.src})` : ''}`);
+      L.push(`${x.trk ? `Tracking ${x.trk} · ` : ''}${x.cod > 0 ? `COD RM${x.cod.toFixed(0)}` : 'Sudah bayar'}`);
+      if (x.phone) L.push(`Tel: ${x.phone}`);
+      if (!x.pospada) L.push(`${x.reminder ? '🔔 Peringatan: ' : ''}${x.problem}`); // pospada: the 👉 line already says it
+      if (x.address) L.push(`Alamat sekarang: ${x.address}`);
+      L.push(`👉 ${x.action}`);
+    });
   }
   return L.join('\n');
 }

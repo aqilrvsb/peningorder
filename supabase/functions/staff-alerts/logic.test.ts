@@ -139,6 +139,7 @@ test('changedItems + pospadaItems', () => {
   ], TODAY);
   assert.deepEqual(p.map((x) => x.key), ['A|ON-41|pospada|2026-11-15']);
   assert.equal(p[0].action, 'Tarikh pospada 15/11 dah lepas — tekan Process atau tukar tarikh.');
+  assert.equal(p[0].pospada, true);
 });
 
 const it = (x: Partial<Item>): Item => ({ key: 'k', staff: 'S-1', src: 'AJWA', sale: 'ON-1', nama: 'N', phone: '', trk: '', cod: 0, problem: 'p', action: 'a', red: false, ...x });
@@ -159,15 +160,53 @@ test('pickNew: 2x+ failure reminder once a day, mornings only, not on the day it
   assert.equal(pickNew([r], { 'S-1': '6012' }, new Map([['A|ON-2|fail|2', TODAY]]), TODAY, true).size, 0);
 });
 
-test('staffMessage: order line first, phone, address only for address problems, no finance', () => {
+test('staffMessage: counts first, then AJWA / AL KAUSSAR / Pospada sections, numbered (owner format 2026-12-06)', () => {
   const m = staffMessage('Khai', [
     it({ red: true, sale: 'ON-2', nama: 'PELANGGAN DUA', trk: '630000000002', cod: 150, phone: '60120000002', problem: 'Gagal hantar 2x — x', action: 'Risiko return — call HARI INI. y' }),
     it({ sale: 'ON-3', nama: 'PELANGGAN TIGA', problem: 'J&T On Hold — Alamat tidak lengkap', action: 'z', address: 'NO 1 JALAN CONTOH', reminder: true }),
-    it({ sale: 'ON-4', nama: 'PELANGGAN EMPAT', src: 'AL KAUSSAR', cod: 0, problem: 'q', action: 'w' }),
+    it({ sale: 'ON-4', nama: 'PELANGGAN EMPAT', src: 'AL KAUSSAR', trk: '630000000004', cod: 199, problem: 'q', action: 'w' }),
+    it({ sale: 'ON-5', nama: 'PELANGGAN LIMA', src: 'AL KAUSSAR', cod: 100, phone: '60120000005', pospada: true, problem: 'Pospada 15/11 dah lepas', action: 'Tarikh pospada 15/11 dah lepas — tekan Process atau tukar tarikh.' }),
   ], '06/12 08:50');
-  assert.match(m, /^⚠️ \*Order bermasalah — Khai\* \(06\/12 08:50\)\n3 order perlu tindakan:/);
-  assert.match(m, /🔴 ON-2 PELANGGAN DUA — Tracking 630000000002 — COD RM150 \(AJWA\)\nTel: 60120000002\nGagal hantar 2x — x\n👉 Risiko return — call HARI INI\. y/);
-  assert.match(m, /• ON-3 PELANGGAN TIGA — Sudah bayar \(AJWA\)\n🔔 Peringatan: J&T On Hold — Alamat tidak lengkap\nAlamat sekarang: NO 1 JALAN CONTOH\n👉 z/);
-  assert.match(m, /• ON-4 PELANGGAN EMPAT — Sudah bayar \(AL KAUSSAR\)/);
+  assert.equal(m, [
+    '⚠️ *Order bermasalah — Khai* (06/12 08:50)',
+    '',
+    '2 Order AJWA',
+    '1 Order AL KAUSSAR',
+    '1 Order Pospada Dah Lepas',
+    '',
+    '━━━ *AJWA* ━━━',
+    '',
+    '1. 🔴 ON-2 PELANGGAN DUA',
+    'Tracking 630000000002 · COD RM150',
+    'Tel: 60120000002',
+    'Gagal hantar 2x — x',
+    '👉 Risiko return — call HARI INI. y',
+    '',
+    '2. ON-3 PELANGGAN TIGA',
+    'Sudah bayar',
+    '🔔 Peringatan: J&T On Hold — Alamat tidak lengkap',
+    'Alamat sekarang: NO 1 JALAN CONTOH',
+    '👉 z',
+    '',
+    '━━━ *AL KAUSSAR* ━━━',
+    '',
+    '1. ON-4 PELANGGAN EMPAT',
+    'Tracking 630000000004 · COD RM199',
+    'q',
+    '👉 w',
+    '',
+    '━━━ *POSPADA DAH LEPAS* ━━━',
+    '',
+    '1. ON-5 PELANGGAN LIMA (AL KAUSSAR)',
+    'COD RM100',
+    'Tel: 60120000005',
+    '👉 Tarikh pospada 15/11 dah lepas — tekan Process atau tukar tarikh.',
+  ].join('\n'));
   assert.doesNotMatch(m, /remit|Collection|Bizapp #|komisen/i);
+});
+
+test('staffMessage: only sections that have orders', () => {
+  const m = staffMessage('Madi', [it({ sale: 'ON-6', nama: 'P', src: 'AL KAUSSAR', problem: 'q', action: 'w' })], '06/12 09:50');
+  assert.match(m, /\n\n1 Order AL KAUSSAR\n\n━━━ \*AL KAUSSAR\* ━━━\n/);
+  assert.doesNotMatch(m, /Order AJWA|POSPADA|\*AJWA\*/);
 });
