@@ -2,7 +2,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { CourierError, loadOwnCourierConfig, ownCancel, parseOwnRef, providerOf } from "../_shared/own-couriers.ts";
-import { cancelOutcome } from "../_shared/pd-dupe.ts";
+import { cancelOutcome, cancelVerdict } from "../_shared/pd-dupe.ts";
 import { ledgerMarkCancelled, pdStatuses } from "../_shared/pd-ledger.ts";
 
 const corsHeaders = {
@@ -174,9 +174,17 @@ serve(async (req) => {
       const msg = result?.message || result?.error || `Cancel failed (HTTP ${res.status})`;
       // Refused: already cancelled (e.g. in the ParcelDaily dashboard) or not this merchant's booking
       // = nothing left to refund, so the caller may go on (an edit re-book stops ONLY on a live booking).
-      const st = await pdStatuses(config, orderId ? { orderIds: [orderId] } : { consign_nos: [String(trackingNumber)] });
-      const item = st?.find((s) => (orderId && s.orderId === orderId) || (!orderId && s.consign_no === trackingNumber));
-      const outcome = cancelOutcome(item);
+      // Check the orderId AND the tracking: a stale orderId may be cancelled while the tracking is live.
+      const outcomes: ReturnType<typeof cancelOutcome>[] = [];
+      if (orderId) {
+        const st = await pdStatuses(config, { orderIds: [orderId] });
+        outcomes.push(st ? cancelOutcome(st.find((s) => s.orderId === orderId) || { orderId }) : "unknown");
+      }
+      if (trackingNumber && trackingNumber !== orderId) {
+        const st = await pdStatuses(config, { consign_nos: [trackingNumber] });
+        outcomes.push(st ? cancelOutcome(st.find((s) => s.consign_no === trackingNumber) || { consign_no: trackingNumber }) : "unknown");
+      }
+      const outcome = cancelVerdict(outcomes);
       if (outcome === "cancelled" || outcome === "notFound") {
         await ledgerMarkCancelled(service, ownerUuid, orderId, trackingNumber, "cancel");
         await markCancelled();
@@ -186,7 +194,7 @@ serve(async (req) => {
           message: outcome === "cancelled" ? "Tempahan ini sudah dibatalkan di ParcelDaily." : "Tiada tempahan ParcelDaily aktif untuk tracking ini.",
         });
       }
-      return fail(`Parcel Daily cancel: ${msg}`, { details: result, orderId, trackingNumber, pdStatus: item?.status || null });
+      return fail(`Parcel Daily cancel: ${msg}`, { details: result, orderId, trackingNumber, pdCheck: outcome });
     }
 
     await ledgerMarkCancelled(service, ownerUuid, orderId, trackingNumber, "cancel");

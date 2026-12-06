@@ -97,6 +97,14 @@ export function cancelOutcome(s: PdStatus | undefined): "cancelled" | "notFound"
   return DEAD.test(s.status) ? "cancelled" : "live";
 }
 
+// Both the orderId and the tracking are checked (a stale orderId can be cancelled while the tracking
+// itself is a live booking): fine only when nothing is live and every lookup was readable.
+export function cancelVerdict(outcomes: ReturnType<typeof cancelOutcome>[]): ReturnType<typeof cancelOutcome> {
+  if (!outcomes.length) return "unknown";
+  for (const o of ["live", "unknown", "cancelled"] as const) if (outcomes.includes(o)) return o;
+  return "notFound";
+}
+
 export function toMsisdn(v: unknown): string {
   let d = String(v ?? "").replace(/\D/g, "");
   if (d.startsWith("0")) d = "6" + d; else if (d.startsWith("1")) d = "60" + d;

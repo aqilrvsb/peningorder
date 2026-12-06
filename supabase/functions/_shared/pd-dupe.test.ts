@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bookingFingerprint, rowGuard, inFlight, orphanCandidates, resolveOrphans, sweepAction, cancelOutcome, toMsisdn, orphanReport,
+  bookingFingerprint, rowGuard, inFlight, orphanCandidates, resolveOrphans, sweepAction, cancelOutcome, cancelVerdict, toMsisdn, orphanReport,
   IN_FLIGHT_MS, type LedgerEntry,
 } from './pd-dupe.ts';
 
@@ -104,6 +104,14 @@ test('cancelOutcome: ParcelDaily cancel refused -> already cancelled / not ours 
   assert.equal(cancelOutcome({ consign_no: '6322000001' }), 'notFound', 'lookup by connote echoes the connote back with no status');
   assert.equal(cancelOutcome({ orderId: 'Ord1', status: 'Parcel has been picked up by J&T, hub X', consign_no: '6322000001' }), 'live');
   assert.equal(cancelOutcome(undefined), 'unknown');
+});
+
+test('cancelVerdict: orderId and tracking both checked — any live (or unreadable) booking keeps the cancel failed', () => {
+  assert.equal(cancelVerdict(['cancelled', 'notFound']), 'cancelled');
+  assert.equal(cancelVerdict(['notFound']), 'notFound');
+  assert.equal(cancelVerdict(['cancelled', 'live']), 'live', 'stale orderId cancelled but the tracking itself is still live');
+  assert.equal(cancelVerdict(['notFound', 'unknown']), 'unknown');
+  assert.equal(cancelVerdict([]), 'unknown');
 });
 
 test('toMsisdn: Malaysian mobile to 601…, anything else empty', () => {
