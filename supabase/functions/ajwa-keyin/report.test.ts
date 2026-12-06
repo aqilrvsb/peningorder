@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -102,6 +102,28 @@ test('buildDaily: KAUSSAR sheet rows with no live PeningOrder order are flagged;
   assert.match(buildDaily(d), /❔ \*Dalam sheet tapi tiada \/ dibatalkan dalam PeningOrder\* \(1\): 632200000001 \(baris 58\) — jika belum pickup \(B kosong\), padam baris sendiri/);
   d.k.orphans = [];
   assert.doesNotMatch(buildDaily(d), /Dalam sheet tapi tiada/);
+});
+
+// Owner 2026-12-06: per-run error alerts are no longer WhatsApped, so the daily report must carry them.
+test('errorLines: same job+error grouped with a count and the last time; capped at 10; long text cut', () => {
+  const lines = errorLines([
+    { job: 'AJWA', at: '06/12 18:00', msg: 'Bizapp login gagal' },
+    { job: 'KAUSSAR', at: '06/12 20:30', msg: 'proxy read: gagal' },
+    { job: 'AJWA', at: '06/12 23:00', msg: 'Bizapp login gagal' },
+  ]);
+  assert.deepEqual(lines, ['• AJWA 06/12 23:00 — Bizapp login gagal (2x)', '• KAUSSAR 06/12 20:30 — proxy read: gagal']);
+  assert.equal(errorLines(Array.from({ length: 15 }, (_, i) => ({ job: 'AJWA', at: '', msg: `ralat ${i}` }))).length, 10);
+  assert.equal(errorLines([{ job: 'AJWA', at: '', msg: 'tiada run' }])[0], '• AJWA — tiada run');
+  assert.ok(errorLines([{ job: 'AJWA', at: '', msg: 'x'.repeat(400) }])[0].length < 200);
+});
+
+test('buildDaily: automation errors get their own section at the top; none = no section', () => {
+  const d = base();
+  d.errors = [{ job: 'AJWA', at: '06/12 18:00', msg: 'Bizapp login gagal' }];
+  const r = buildDaily(d);
+  assert.match(r, /❗ \*Ralat automation\* \(1\)\n• AJWA 06\/12 18:00 — Bizapp login gagal/);
+  assert.ok(r.indexOf('Ralat automation') < r.indexOf('━━ *AJWA* ━━'));
+  assert.doesNotMatch(buildDaily(base()), /Ralat automation/);
 });
 
 test('buildDaily: without KAUSSAR data it says so instead of inventing numbers', () => {

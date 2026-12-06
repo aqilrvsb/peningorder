@@ -52,7 +52,26 @@ export type DailyData = {
     box: null | { ok: boolean; total: number; collection: number; returned: number; remaining: number; customers: number };
     orphans?: string[]; // sheet rows whose tracking has no live (non-cancelled) order
   };
+  errors?: RunErr[]; // automation errors since the last daily (no longer WhatsApped per run)
 };
+
+export type RunErr = { job: string; at: string; msg: string };
+
+// Owner 2026-12-06: per-run error alerts are not sent any more, so the daily report lists them.
+// Same job + same error is one line with a count and the last time it happened.
+export function errorLines(errs: RunErr[]): string[] {
+  const m = new Map<string, { job: string; msg: string; n: number; last: string }>();
+  for (const e of errs) {
+    const k = `${e.job}|${e.msg}`;
+    const g = m.get(k) || { job: e.job, msg: e.msg, n: 0, last: e.at };
+    g.n++;
+    g.last = e.at;
+    m.set(k, g);
+  }
+  const cut = (s: string) => (s.length > 150 ? `${s.slice(0, 150)}…` : s);
+  return [...m.values()].slice(0, 10)
+    .map((g) => `• ${g.job}${g.last ? ` ${g.last}` : ''} — ${cut(g.msg)}${g.n > 1 ? ` (${g.n}x)` : ''}`);
+}
 
 const rm = (n: number) => `RM${Number(n || 0).toFixed(2)}`;
 const rm0 = (n: number) => `RM${Number(n || 0).toFixed(0)}`;
@@ -64,6 +83,9 @@ export function buildDaily(d: DailyData): string {
   const where = (x: { trk?: string; bizId?: string }) => (x.trk ? x.trk : x.bizId ? `#${x.bizId} — tunggu tracking HQ` : '-');
   const pay = (cod: number) => (cod > 0 ? `COD ${rm0(cod)}` : 'POS');
   const L: string[] = [`📋 *Laporan harian AJWA + AL KAUSSAR* ${d.title}`, `(sejak ${d.since})`];
+
+  const errs = errorLines(d.errors || []);
+  if (errs.length) L.push('', `❗ *Ralat automation* (${errs.length})`, ...errs);
 
   const need = [...d.changed, ...d.locked, ...d.holds].map((x) => `• ${who(x)} — ${x.why}`);
   if (need.length) L.push('', '⚠️ *Perlu tindakan*', ...need);

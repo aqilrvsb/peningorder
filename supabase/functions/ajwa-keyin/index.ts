@@ -111,10 +111,19 @@ serve(async (req) => {
     // Full daily report (Susu Ajwa report cadence): built from the DB, no Bizapp login.
     if (url.searchParams.get("daily") === "1") {
       const dryD = url.searchParams.get("dry") === "1";
-      const { report: rep, shipped } = await runDaily(admin, bname, bundleIds);
-      await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { report: rep, shipped } });
-      const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, rep);
-      return json(200, { daily: true, dry: dryD, sent: sentD, report: rep });
+      try {
+        const { report: rep, shipped } = await runDaily(admin, bname, bundleIds);
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { report: rep, shipped } });
+        const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, rep);
+        return json(200, { daily: true, dry: dryD, sent: sentD, report: rep });
+      } catch (e) {
+        // The owner no longer gets per-run error alerts, so a failed daily must not be silent. Logged under its own
+        // job so the next daily's "since" still starts at the last good report and covers the missed day.
+        const rep = `📋 *Laporan harian AJWA + AL KAUSSAR* gagal dibina\n❗ ${err(e)} — semak ajwa-keyin?daily=1`;
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily-failed", dry: dryD, summary: { report: rep } });
+        const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, rep);
+        return json(500, { daily: true, dry: dryD, sent: sentD, report: rep });
+      }
     }
 
     // Login once per run (the token changes on every login).
@@ -464,7 +473,13 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   // AJWA runs since the last daily: tracking written, mix changes; the current holds from the latest run.
   const { data: aLogs } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "ajwa-keyin").eq("dry", false)
     .gte("created_at", since).order("created_at", { ascending: true }).limit(20);
+  // Errors are no longer WhatsApped per run (owner 2026-12-06): every run's errors since the last daily go in the report.
+  const errors: { job: string; at: string; msg: string }[] = [];
+  if (!(aLogs || []).length && Date.now() - new Date(since).getTime() > 6 * 36e5) {
+    errors.push({ job: "AJWA", at: "", msg: "tiada run AJWA (live) sejak laporan lepas — semak cron ajwa-keyin / ajwa_live" });
+  }
   for (const l of aLogs || []) {
+    errors.push(...(l.summary?.errors || []).map((e: unknown) => ({ job: "AJWA", at: myt(l.created_at), msg: String(e) })));
     d.tracking.push(...(l.summary?.tracking || []));
     d.changed.push(...(l.summary?.changed || []).map((x: any) => ({ ...x, why: `mix/harga berubah selepas key-in #${x.bizId}: ${x.was} → ${x.now}` })));
   }
@@ -477,6 +492,8 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   const { data: kLogs } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "kaussar-sheet-sync").eq("dry", false)
     .eq("summary->>target", "live").gte("created_at", since).order("created_at", { ascending: true }).limit(20);
   const kl = kLogs || [];
+  for (const l of kl) errors.push(...(l.summary?.errors || []).map((e: unknown) => ({ job: "KAUSSAR", at: myt(l.created_at), msg: String(e) })));
+  d.errors = errors;
   if (kl.length) {
     const ks = kl[kl.length - 1].summary || {};
     const box = ks.box ? { ok: !!ks.box.ok, total: ks.box.sheet?.total, collection: ks.box.sheet?.collection, returned: ks.box.sheet?.returned,
