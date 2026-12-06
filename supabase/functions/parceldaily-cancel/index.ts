@@ -2,6 +2,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { CourierError, loadOwnCourierConfig, ownCancel, parseOwnRef, providerOf } from "../_shared/own-couriers.ts";
+import { cancelOutcome } from "../_shared/pd-dupe.ts";
+import { ledgerMarkCancelled, pdStatuses } from "../_shared/pd-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -50,6 +52,7 @@ serve(async (req) => {
       trackingNumber?: string;
       purchaseId?: string;
       keepStatus?: boolean;
+      onlyIfUnsaved?: boolean;
     } = await req.json();
 
     let orderId = body.orderId?.trim() || null;
@@ -75,6 +78,16 @@ serve(async (req) => {
 
     if (!orderId && !trackingNumber) {
       return fail("orderId, trackingNumber, or purchaseId required");
+    }
+
+    // onlyIfUnsaved: key-in / edit could not save the order after booking → release the booking unless
+    // an order holds it after all (checked here with the service role, not the caller's RLS view).
+    if (body.onlyIfUnsaved) {
+      const keys = [orderId, trackingNumber].map((k) => String(k || "").replace(/[^A-Za-z0-9_-]/g, "")).filter(Boolean);
+      const { data: kept, error: keptErr } = await service.from("customer_purchases").select("id").eq("owner_user_id", ownerUuid)
+        .or(keys.flatMap((k) => [`pd_order_id.eq.${k}`, `tracking_number.eq.${k}`]).join(",")).limit(1);
+      if (keptErr) return fail(`Tak dapat semak order: ${keptErr.message}`);
+      if (kept?.length) return ok({ success: false, kept: true, message: "Tempahan ini disimpan pada order — tidak dibatalkan." });
     }
 
     // Mark the DB row as cancelled (service-scoped) — UNLESS this is a re-book (edit changing
@@ -159,9 +172,24 @@ serve(async (req) => {
 
     if (!res.ok) {
       const msg = result?.message || result?.error || `Cancel failed (HTTP ${res.status})`;
-      return fail(`Parcel Daily cancel: ${msg}`, { details: result, orderId, trackingNumber });
+      // Refused: already cancelled (e.g. in the ParcelDaily dashboard) or not this merchant's booking
+      // = nothing left to refund, so the caller may go on (an edit re-book stops ONLY on a live booking).
+      const st = await pdStatuses(config, orderId ? { orderIds: [orderId] } : { consign_nos: [String(trackingNumber)] });
+      const item = st?.find((s) => (orderId && s.orderId === orderId) || (!orderId && s.consign_no === trackingNumber));
+      const outcome = cancelOutcome(item);
+      if (outcome === "cancelled" || outcome === "notFound") {
+        await ledgerMarkCancelled(service, ownerUuid, orderId, trackingNumber, "cancel");
+        await markCancelled();
+        return ok({
+          success: true, orderId, trackingNumber,
+          alreadyCancelled: outcome === "cancelled", notFound: outcome === "notFound",
+          message: outcome === "cancelled" ? "Tempahan ini sudah dibatalkan di ParcelDaily." : "Tiada tempahan ParcelDaily aktif untuk tracking ini.",
+        });
+      }
+      return fail(`Parcel Daily cancel: ${msg}`, { details: result, orderId, trackingNumber, pdStatus: item?.status || null });
     }
 
+    await ledgerMarkCancelled(service, ownerUuid, orderId, trackingNumber, "cancel");
     await markCancelled();
 
     return ok({

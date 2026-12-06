@@ -4,6 +4,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   CourierError, loadOwnCourierConfig, ownBook, ownBookTwoBoxes, OWN_COURIER_READY, OWN_COURIERS, providerOf, type OwnCourier,
 } from "../_shared/own-couriers.ts";
+import { bookingFingerprint, inFlight, orphanCandidates, resolveOrphans, rowGuard, type LedgerSummary } from "../_shared/pd-dupe.ts";
+import { ledgerForSale, ledgerInsert, ledgerMarkCancelled, ledgerUpdate, pdCancel, pdStatuses } from "../_shared/pd-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -152,6 +154,8 @@ async function bookOwnCourier(service: any, ownerUuid: string, courier: string, 
 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+  // Ledger row of this booking run (closed with the error if the function throws).
+  let ledgerCtx: { service: any; id: number; led: LedgerSummary } | null = null;
 
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -314,6 +318,90 @@ serve(async (req) => {
       merchantid: config.merchant_id,
     };
 
+    // ── Duplicate-booking guard (2026-12-06, see _shared/pd-dupe.ts) ──────────────────────────
+    // Bookings used to be saved only by the browser after this returned; a slow ParcelDaily (pay 504
+    // after 60 s) or a lost response left a PAID booking unsaved, the user tried again → paid twice.
+    const owner = String(ownerUuid);
+    const fp = bookingFingerprint({
+      courier, phone: orderData.phone, postcode: orderData.postcode, address: orderData.address,
+      price: orderData.price, paymentMethod: orderData.paymentMethod || orderData.caraBayaran,
+    });
+    // Save the booking on the order server-side (only an order that has no tracking yet), so it is
+    // kept even when the caller never gets the response. Callers still save it too (same values).
+    const persist = async (pdOrderId: string, tracking: string | null, price: number | null) => {
+      if (!idSaleIn) return;
+      const upd: Record<string, unknown> = { tracking_number: tracking || pdOrderId, pd_order_id: pdOrderId };
+      if (price != null) upd.cost_postage = price;
+      const { error } = await service.from("customer_purchases").update(upd)
+        .eq("owner_user_id", owner).eq("id_sale", idSaleIn)
+        .or("tracking_number.is.null,tracking_number.eq.").not("delivery_status", "in", "(Cancelled,Rejected)");
+      if (error) console.error("[parceldaily] persist failed:", error.message);
+    };
+    const existing = (orderId: string, trackingNumber: string, message: string) =>
+      ok({ success: true, existing: true, orderId, trackingNumber, courier, shippingPrice: null, status: "existing", message });
+
+    // 1. The order already has a booking → never book again.
+    if (idSaleIn) {
+      const { data: rows } = await service.from("customer_purchases").select("tracking_number,pd_order_id,delivery_status,phone_customer")
+        .eq("owner_user_id", owner).eq("id_sale", idSaleIn).limit(5);
+      const has = (rows || []).map((r: any) => rowGuard(r, orderData.phone)).find(Boolean);
+      if (has && "conflict" in has) {
+        return fail(`ID Sale ${idSaleIn} sudah digunakan oleh order lain (pelanggan berbeza) — tiada tempahan dibuat. Simpan semula order untuk ID Sale baru.`, { code: "id_sale_conflict" });
+      }
+      if (has) return existing(has.orderId, has.trackingNumber, `Order ${idSaleIn} sudah ada tracking ${has.trackingNumber} — tiada tempahan baru dibuat.`);
+    }
+    // 2. Ledger row first (insert-then-check: of two concurrent runs for one order, the later backs off).
+    const led: LedgerSummary = { owner, idSale: idSaleIn, fp, courier };
+    const ledgerId = await ledgerInsert(service, led);
+    if (!ledgerId) return fail("Tak dapat merekod tempahan kurier sekarang — cuba lagi sebentar.", { code: "ledger_unavailable" });
+    ledgerCtx = { service, id: ledgerId, led };
+    const settle = async (res: Response, patch: LedgerSummary = {}) => {
+      const body = await res.clone().json().catch(() => ({}));
+      Object.assign(led, patch, { done: true });
+      if (body?.error && !led.error) led.error = String(body.error).slice(0, 200);
+      await ledgerUpdate(service, ledgerId, led);
+      return res;
+    };
+    if (idSaleIn) {
+      const ledger = await ledgerForSale(service, owner, idSaleIn);
+      // 3. Same order already being booked right now (double click / retry while ParcelDaily is slow).
+      if (inFlight(ledger, ledgerId, Date.now())) {
+        return settle(fail("Tempahan kurier untuk order ini sedang diproses. Tunggu 1–2 minit kemudian refresh — jangan tekan lagi (elak caj berganda).", { code: "booking_in_progress" }), { skipped: "busy" });
+      }
+      // 4. Earlier paid bookings of this order that were never saved: reuse one with the same details,
+      //    cancel (refund) the rest before booking again.
+      let cands = orphanCandidates(ledger, ledgerId);
+      if (cands.length) {
+        // Never touch a booking any order holds (an edit may have saved it on an order with another ID Sale).
+        const keys = [...new Set(cands.flatMap((c) => [c.orderId, c.connote || ""]).filter(Boolean))];
+        const held = new Set<string>();
+        for (const col of ["pd_order_id", "tracking_number"]) {
+          const { data, error } = await service.from("customer_purchases").select("pd_order_id,tracking_number").eq("owner_user_id", owner).in(col, keys);
+          if (error) return settle(fail("Tak dapat menyemak tempahan lama order ini — cuba lagi sebentar.", { code: "check_failed" }), { skipped: "check failed" });
+          for (const r of data || []) { if (r.pd_order_id) held.add(String(r.pd_order_id)); if (r.tracking_number) held.add(String(r.tracking_number)); }
+        }
+        cands = cands.filter((c) => !held.has(c.orderId) && !(c.connote && held.has(c.connote)));
+      }
+      if (cands.length) {
+        const statuses = await pdStatuses(config, { orderIds: cands.map((c) => c.orderId) });
+        if (!statuses) {
+          return settle(fail("Tak dapat menyemak tempahan lama order ini di ParcelDaily — cuba lagi sebentar.", { code: "status_unknown" }), { skipped: "status unknown" });
+        }
+        const r = resolveOrphans(cands, statuses, fp);
+        for (const c of r.cancel) {
+          const x = await pdCancel(config, c.orderId, c.connote);
+          if (x.ok) await ledgerMarkCancelled(service, owner, c.orderId, c.connote, "rebook-guard");
+          else if (!r.attach) {
+            return settle(fail(`Tempahan lama ${c.connote || c.orderId} untuk order ini masih aktif dan tak dapat dibatalkan (${x.message}). Tiada tempahan baru dibuat — semak di ParcelDaily.`, { code: "old_booking_live" }), { skipped: "old booking live" });
+          }
+        }
+        if (r.attach) {
+          await persist(r.attach.orderId, r.attach.trackingNumber, null);
+          return settle(existing(r.attach.orderId, r.attach.trackingNumber, `Tempahan sebelum ini untuk order ${idSaleIn} sudah dibayar — tracking ${r.attach.trackingNumber} digunakan (tiada caj baru).`), { reused: r.attach.orderId });
+        }
+      }
+    }
+
     // 0) Pricing quote — Parcel Daily validates order.price against their quote.
     //    Quote endpoint takes just postcodes+weight and returns prices for every courier.
     //    IMPORTANT: pass ALL params that affect price (isNotify, isReschedule, isNextDayRemittance)
@@ -356,7 +444,7 @@ serve(async (req) => {
     );
 
     if (!quoteRes.ok) {
-      return fail(`Parcel Daily quote: ${pdErrMsg(quoteResult, `Quote failed (HTTP ${quoteRes.status})`)}`, { details: quoteResult, courier });
+      return await settle(fail(`Parcel Daily quote: ${pdErrMsg(quoteResult, `Quote failed (HTTP ${quoteRes.status})`)}`, { details: quoteResult, courier }));
     }
 
     // Extract per-courier price. Response shape: { success: { <courier>Price: "10.00", ... } }
@@ -382,10 +470,10 @@ serve(async (req) => {
       const reason = isCOD
         ? `Kurier '${courier}' COD tidak tersedia ke poskod ${orderData.postcode} (servis COD mungkin tak sampai kawasan ni).`
         : `Kurier '${courier}' tidak servis poskod ${orderData.postcode}.`;
-      return fail(
+      return await settle(fail(
         `${reason} Sila pilih kurier lain.${suggest}`,
         { code: "courier_no_coverage", courier, postcode: orderData.postcode, cod: isCOD, covered, details: quoteResult },
-      );
+      ));
     }
 
     // Pre-flight credit check: make sure the merchant has enough ParcelDaily
@@ -398,10 +486,10 @@ serve(async (req) => {
         const acc = await accRes.json().catch(() => null);
         const credit = Number(acc?.data?.credit ?? acc?.credit);
         if (isFinite(credit) && credit < shippingPrice) {
-          return fail(
+          return await settle(fail(
             `Baki ParcelDaily tidak mencukupi. Baki: RM${credit.toFixed(2)}, Kos pos: RM${shippingPrice.toFixed(2)}. Sila top up ParcelDaily dulu sebelum hantar order.`,
             { code: "insufficient_credit", credit, needed: shippingPrice, courier },
-          );
+          ));
         }
       }
     } catch (_) { /* balance check failed — let the create attempt proceed */ }
@@ -457,7 +545,7 @@ serve(async (req) => {
     );
 
     if (!createRes.ok) {
-      return fail(`Parcel Daily create: ${pdErrMsg(createResult, `Create failed (HTTP ${createRes.status})`)}`, { details: createResult, courier });
+      return await settle(fail(`Parcel Daily create: ${pdErrMsg(createResult, `Create failed (HTTP ${createRes.status})`)}`, { details: createResult, courier }));
     }
 
     // Extract orderId from response (Parcel Daily returns { success: { objectId: "..." } })
@@ -469,10 +557,15 @@ serve(async (req) => {
       createResult?.orderId ||
       createResult?.id;
     if (!orderId) {
-      return fail("Parcel Daily create: response missing orderId", {
+      return await settle(fail("Parcel Daily create: response missing orderId", {
         details: createResult,
-      });
+      }));
     }
+    // Recorded BEFORE paying: if the pay response is lost (or this function dies), the guard and
+    // pd-orphan-sweep still know this booking exists.
+    led.orderId = String(orderId);
+    led.price = shippingPrice;
+    await ledgerUpdate(service, ledgerId, led);
 
     // 2) Checkout Order (pay + book the shipment)
     // NOTE: PD's pay endpoint sometimes returns HTTP 400 / times out even though
@@ -504,11 +597,11 @@ serve(async (req) => {
       if (retry.ok || alreadyPaid) {
         pay = { ok: true, result: retry.ok ? retry.result : { data: { status: "checkout_pending" } }, status: 200 };
       } else {
-        return fail(`Parcel Daily checkout: ${pdErrMsg(retry.result, `Checkout failed (HTTP ${retry.status})`)}`, {
+        return await settle(fail(`Parcel Daily checkout: ${pdErrMsg(retry.result, `Checkout failed (HTTP ${retry.status})`)}`, {
           details: retry.result,
           orderId,
           courier,
-        });
+        }));
       }
     }
     const payResult = pay.result;
@@ -527,7 +620,10 @@ serve(async (req) => {
       payData.tracking_number ||
       null;
 
-    return ok({
+    led.connote = trackingNumber;
+    await persist(String(orderId), trackingNumber, shippingPrice);
+
+    return await settle(ok({
       success: true,
       orderId,
       trackingNumber, // real connote captured at checkout (webhook not required)
@@ -537,10 +633,13 @@ serve(async (req) => {
       message: trackingNumber
         ? "Order created and checked out. Tracking number captured."
         : "Order created and checked out. Tracking number will arrive via webhook.",
-    });
+    }));
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : "Internal server error";
     console.error("Error in parceldaily-order function:", err);
+    if (ledgerCtx && !ledgerCtx.led.done) {
+      await ledgerUpdate(ledgerCtx.service, ledgerCtx.id, { ...ledgerCtx.led, done: true, error: errorMessage.slice(0, 200) }).catch(() => {});
+    }
     return new Response(JSON.stringify({ error: errorMessage }), {
       status: 500,
       headers: jsonHeaders,

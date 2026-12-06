@@ -868,11 +868,10 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
 
         if (cancelResponse.error || cancelResponse.data?.error) {
           console.error("Cancel tracking error:", cancelResponse.error || cancelResponse.data?.error);
-          // Own courier account (Bring Your Courier): the old parcel is still live at the courier
-          // (e.g. already picked up). Stop here, or a second shipment would be booked.
-          if (String(editingOrder.pd_order_id || "").startsWith("own:")) {
-            throw new Error(`Tracking lama tidak dapat dibatalkan, jadi order tidak ditempah semula. ${cancelResponse.data?.error || ""}`.trim());
-          }
+          // The old booking is still live at the courier (e.g. already picked up) — ParcelDaily or own
+          // courier alike. Stop here, or a second shipment would be booked and paid. (Already-cancelled /
+          // unknown bookings come back as success from parceldaily-cancel, so they never stop an edit.)
+          throw new Error(`Tracking lama tidak dapat dibatalkan, jadi order tidak ditempah semula. ${cancelResponse.data?.error || ""}`.trim());
         } else {
           toast.success("Existing shipment cancelled");
         }

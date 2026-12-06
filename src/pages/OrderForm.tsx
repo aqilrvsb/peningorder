@@ -170,6 +170,9 @@ const OrderForm: React.FC = () => {
     };
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Synchronous double-submit lock: isSubmitting only disables the button after a re-render, so a fast
+  // double tap could start two saves = two paid courier bookings.
+  const submitLockRef = useRef(false);
   const [tarikhBayaran, setTarikhBayaran] = useState<Date>();
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<string>('');
@@ -869,7 +872,11 @@ const OrderForm: React.FC = () => {
       return;
     }
 
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setIsSubmitting(true);
+    // Courier booking paid during this save — cancelled (refund) if the order then fails to save.
+    let booked: { orderId: string; tracking: string } | null = null;
 
     const now = new Date();
     const tarikhTempahan = now.toLocaleString('en-GB', {
@@ -955,12 +962,15 @@ const OrderForm: React.FC = () => {
         if (wasKurierOrder && wasPdOrder && editOrder.noTracking && !editIsBooking) {
           console.log('Cancelling old shipment:', editOrder.noTracking);
           const cancelled = await cancelCourierOrder(editOrder.noTracking);
-          if (cancelled) {
-            toast({
-              title: 'Info',
-              description: 'Shipment lama telah dibatalkan.',
-            });
+          if (!cancelled) {
+            // The old parcel is still live at the courier (e.g. already picked up). Re-booking now would
+            // pay a second shipment — stop; nothing has been changed yet.
+            throw Object.assign(new Error('Tracking lama tidak dapat dibatalkan di kurier (mungkin parcel sudah diambil), jadi order tidak dikemaskini dan tiada tempahan baru dibuat. Semak status parcel dahulu.'), { friendly: true });
           }
+          toast({
+            title: 'Info',
+            description: 'Shipment lama telah dibatalkan.',
+          });
         }
 
         let editWaybillPdfUrl = ''; // For Poslaju PDF link in edit mode
@@ -1025,6 +1035,7 @@ const OrderForm: React.FC = () => {
               // fall back to orderId placeholder only if it wasn't in the response.
               trackingNumber = kurierResult.trackingNumber || kurierResult.orderId;
               pdOrderId = kurierResult.orderId || ''; // stamp for cancel/refund
+              booked = { orderId: pdOrderId, tracking: trackingNumber };
               if (kurierResult?.pdfLink) editWaybillPdfUrl = kurierResult.pdfLink;
               if (kurierResult?.shippingPrice != null) pdShippingPrice = Number(kurierResult.shippingPrice);
               toast({
@@ -1253,6 +1264,7 @@ const OrderForm: React.FC = () => {
               // fall back to orderId placeholder only if it wasn't in the response.
               trackingNumber = kurierResult.trackingNumber || kurierResult.orderId;
               pdOrderId = kurierResult.orderId || ''; // stamp for cancel/refund
+              booked = { orderId: pdOrderId, tracking: trackingNumber };
               if (kurierResult?.pdfLink) waybillPdfUrl = kurierResult.pdfLink;
               // Real shipping cost from PD quote — overrides bundle estimate below
               if (kurierResult?.shippingPrice != null) pdShippingPrice = Number(kurierResult.shippingPrice);
@@ -1537,12 +1549,28 @@ const OrderForm: React.FC = () => {
       }
     } catch (error) {
       console.error('Error creating/updating order:', error);
+      // The courier booking was paid but the order did not save → release it (refund) now, or it is a
+      // paid duplicate the moment the user tries again. The server keeps it if an order holds it after all.
+      let refunded = false;
+      if (booked?.orderId) {
+        try {
+          const { data: c, error: cErr } = await supabase.functions.invoke('parceldaily-cancel', {
+            body: { orderId: booked.orderId, trackingNumber: booked.tracking || undefined, keepStatus: true, onlyIfUnsaved: true },
+          });
+          refunded = !cErr && c?.success === true;
+        } catch (cancelErr) {
+          console.error('Release booking after failed save:', cancelErr);
+        }
+      }
       toast({
         title: 'Error',
-        description: 'Gagal menyimpan tempahan. Sila cuba lagi.',
+        description: (error as any)?.friendly
+          ? String((error as Error).message)
+          : `Gagal menyimpan tempahan.${refunded ? ' Tempahan kurier tadi telah dibatalkan (refund).' : ''} Sila cuba lagi.`,
         variant: 'destructive',
       });
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
