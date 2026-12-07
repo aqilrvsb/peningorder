@@ -373,13 +373,6 @@ export function keyChange(k: { bundle_id?: string; price?: unknown; jenis?: stri
   return same ? null : `${r.bundle_id}|${Number(r.total_sale)}|${jenis}`;
 }
 
-// The AWB note of a key-in (printed, the customer/rider see it): the mix note. A returned order sent again as CASH
-// (paid) adds "GANTI <old trk> - DAH BAYAR" (Susu Ajwa's 22/11 precedent). No re-key NOTA for HQ: the owner (07/12)
-// said it only confuses logistics — a reprocess is keyed in like any order.
-export function rekeyAwbNote(rkReturn: boolean, retTrk: string, cod: boolean, baseNote: string): string {
-  if (!rkReturn || cod) return baseNote;
-  return [baseNote, `GANTI ${retTrk} - DAH BAYAR`].filter(Boolean).join(' - ');
-}
 
 // The return reason jnt-track-sync wrote in nota_staff ("... | RTS 03/12: <reason>"), or ''.
 const RTS_REASON = new RegExp('RTS [0-9]{2}/[0-9]{2}: ([^|]*)$');

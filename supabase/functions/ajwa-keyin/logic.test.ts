@@ -637,18 +637,9 @@ test('releaseForRekey: a returned order goes back to Pending for the key-in, the
   assert.equal('delivery_status' in releaseForRekey({}, '151000002', 'T', undefined), false);
 });
 
-// The AWB note of a key-in (printed for the customer/rider): the mix note; only a returned order sent again as CASH
-// (paid) adds "GANTI <old trk> - DAH BAYAR" (Susu Ajwa's 22/11 precedent). No NOTA for HQ (owner 07/12).
-import { rekeyAwbNote, returnReason } from './logic.ts';
-test('rekeyAwbNote: a normal key-in, a re-key after Cancel/CBS and a COD Return keep the mix note', () => {
-  assert.equal(rekeyAwbNote(false, '', true, '2susu 4coco'), '2susu 4coco');
-  assert.equal(rekeyAwbNote(false, '', false, '2susu 4coco'), '2susu 4coco');
-  assert.equal(rekeyAwbNote(true, '632200000001', true, '2susu 4coco'), '2susu 4coco');
-});
-test('rekeyAwbNote: a Return sent again as CASH adds "GANTI <old trk> - DAH BAYAR"', () => {
-  assert.equal(rekeyAwbNote(true, '632200000001', false, '2susu 4coco'), '2susu 4coco - GANTI 632200000001 - DAH BAYAR');
-  assert.equal(rekeyAwbNote(true, '632200000001', false, ''), 'GANTI 632200000001 - DAH BAYAR');
-});
+// A reprocess carries no note at all (owner 07/12: no NOTA for HQ, no "GANTI/DAH BAYAR" on the AWB) — it is keyed
+// in like any order: NOTA empty (saveForm test above), AWB = the mix note.
+import { returnReason } from './logic.ts';
 test('returnReason: the RTS reason jnt-track-sync wrote in nota_staff', () => {
   assert.equal(returnReason('Nota lain | RTS 03/12: Alamat tidak lengkap'), 'Alamat tidak lengkap');
   assert.equal(returnReason('RTS 03/12: Customer refused'), 'Customer refused');
