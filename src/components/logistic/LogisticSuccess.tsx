@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getMalaysiaDate, getMalaysiaStartOfMonth, formatDMY, fetchAllRows } from "@/lib/utils";
+import { successToReturnPatch } from "@/lib/manualReturn";
 import { TablePagination } from "@/components/TablePagination";
 import {
   Clock,
@@ -320,12 +321,7 @@ const LogisticSuccess = () => {
     try {
       const { error } = await supabase
         .from("customer_purchases")
-        .update({
-          delivery_status: "Return",
-          seos: "Return",
-          seo: null,
-          date_return: getMalaysiaDate(),
-        })
+        .update(successToReturnPatch(order, getMalaysiaDate()))
         .eq("id", order.id);
 
       if (error) throw error;
