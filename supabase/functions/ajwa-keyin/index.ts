@@ -8,7 +8,8 @@
 //            Bizapp with the exact runbook combo + AWB note, then mark Shipped (A4).
 //   3. Report — saved to ops_automation_log. Owner WhatsApp (2026-12-06): only the orders keyed into Bizapp
 //      (report.ts keyedMessage). Decisions/errors (ajwaAlert) are logged and listed in the daily report.
-// ?daily=1 (pg_cron 23:20 MYT): the full daily AJWA + AL KAUSSAR report from the DB (report.ts), no Bizapp login.
+// ?daily=1 (pg_cron 23:55 MYT): WhatsApps only the summary of today per brand (owner 07/12, report.ts buildSummary);
+//      the full daily AJWA + AL KAUSSAR report (buildDaily) is still built from the DB and logged. No Bizapp login.
 // Never keys anything it is unsure about: unknown mix/price, dupes, bad phone/address -> held.
 // A save whose result is unclear keeps bizapp_order_id='LOCK:<run>' and is NEVER retried automatically.
 //
@@ -20,7 +21,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, type DailyData } from "./report.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, type BrandDay, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 // Orphan USERAJWA parcels already known (Susu Ajwa 07/12): ON-00002892's old wrong-COD parcel, Returned 24/11.
@@ -96,14 +97,18 @@ serve(async (req) => {
     const bname = new Map<string, string>((bundles || []).map((b: any) => [b.id, b.name]));
     bundleIds = [...bname.keys()];
 
-    // Full daily report (Susu Ajwa report cadence): built from the DB, no Bizapp login.
+    // Daily (pg_cron 23:55 MYT). Owner 07/12: WhatsApp ONLY the summary of today per brand (buildSummary).
+    // The full report (Susu Ajwa cadence) is still built and kept in the log, not sent.
     if (url.searchParams.get("daily") === "1") {
       const dryD = url.searchParams.get("dry") === "1";
       try {
-        const { report: rep, shipped } = await runDaily(admin, bname, bundleIds);
-        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { report: rep, shipped } });
-        const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, rep);
-        return json(200, { daily: true, dry: dryD, sent: sentD, report: rep });
+        const day = await runSummary(admin, bundleIds);
+        const text = buildSummary(day.date, day.a, day.k);
+        let rep = "", shipped: string[] = [], fullErr = "";
+        try { ({ report: rep, shipped } = await runDaily(admin, bname, bundleIds)); } catch (e) { fullErr = err(e); }
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { sent_text: text, day, report: rep, shipped, ...(fullErr ? { full_error: fullErr } : {}) } });
+        const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, text);
+        return json(200, { daily: true, dry: dryD, sent: sentD, report: text, full: rep, ...(fullErr ? { full_error: fullErr } : {}) });
       } catch (e) {
         // The owner no longer gets per-run error alerts, so a failed daily must not be silent. Logged under its own
         // job so the next daily's "since" still starts at the last good report and covers the missed day.
@@ -480,7 +485,50 @@ async function runNews(admin: any, o: any): Promise<News> {
   return { held: fresh(p.held, o.held), flags: fresh(p.flags, o.flags), locked: fresh(p.locked, o.locked) };
 }
 
-// ---- Full daily report (after the 23:00 run) -------------------------------------------------------
+// ---- Daily summary of today (owner 07/12): the only daily WhatsApp ----------------------------------
+// Today = Malaysia date. Rows: dated today, or status changed / problem flagged today (report.ts brandDay).
+// AJWA "Key In Order" = keyed into Bizapp today; KAUSSAR "Key In Sheet" = rows the live sheet sync added today.
+async function runSummary(admin: any, ajwaIds: string[]): Promise<{ date: string; a: BrandDay; k: BrandDay }> {
+  const today = todayYmd();
+  const start = new Date(`${today}T00:00:00+08:00`);
+  const startIso = start.toISOString();
+  const { data: kb, error: kbErr } = await admin.from("logistic_bundles").select("id").eq("owner_user_id", OWNER).ilike("name", "%kaussar%");
+  if (kbErr) throw kbErr;
+  const kIds = (kb || []).map((b: any) => b.id);
+  const rows = async (ids: string[]) => {
+    const out: any[] = [];
+    if (!ids.length) return out;
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await admin.from("customer_purchases")
+        .select("date_order,total_sale,delivery_status,pospada_date,status_changed_at,problem_at")
+        .eq("owner_user_id", OWNER).in("bundle_id", ids)
+        .or(`date_order.eq.${today},status_changed_at.gte."${startIso}",problem_at.gte."${startIso}"`)
+        .order("id").range(from, from + 999);
+      if (error) throw error;
+      out.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    return out;
+  };
+  let aKey = 0;
+  if (ajwaIds.length) {
+    const { count, error } = await admin.from("customer_purchases").select("id", { count: "exact", head: true })
+      .eq("owner_user_id", OWNER).in("bundle_id", ajwaIds).gte("bizapp_keyin->>keyed_at", startIso);
+    if (error) throw error;
+    aKey = count || 0;
+  }
+  const { data: kLogs, error: klErr } = await admin.from("ops_automation_log").select("summary").eq("job", "kaussar-sheet-sync").eq("dry", false)
+    .eq("summary->>target", "live").gte("created_at", startIso).limit(50);
+  if (klErr) throw klErr;
+  const kKey = (kLogs || []).reduce((s: number, l: any) => s + (Array.isArray(l.summary?.appended) ? l.summary.appended.length : 0), 0);
+  return {
+    date: `${today.slice(8, 10)}/${today.slice(5, 7)}`,
+    a: { ...brandDay(await rows(ajwaIds), today, start.getTime()), keyIn: aKey },
+    k: { ...brandDay(await rows(kIds), today, start.getTime()), keyIn: kKey },
+  };
+}
+
+// ---- Full daily report (logged only since 07/12; built after the last run of the day) ---------------
 // customer_purchases has no delivered timestamp (and updated_at is not maintained), so each daily report
 // saves the AJWA sales that were Shipped; the next one lists those now Success. Returns use date_return.
 async function runDaily(admin: any, bname: Map<string, string>, bundleIds: string[]): Promise<{ report: string; shipped: string[] }> {

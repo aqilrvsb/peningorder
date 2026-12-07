@@ -206,3 +206,34 @@ export function ajwaAlert(o: { at: string; dry: boolean; changed: (Who & { bizId
   if (o.errors.length) L.push('', '❗ *Ralat*', ...o.errors.slice(0, 8).map((e) => `• ${e}`));
   return L.join('\n');
 }
+
+// ---- Owner 07/12: the daily WhatsApp is ONLY this summary of today (MYT), per brand ----------------
+// The full report (buildDaily) is still built and kept in ops_automation_log, but not sent.
+export type DayRow = { date_order: string | null; total_sale: number | string | null; delivery_status: string | null;
+  pospada_date?: string | null; status_changed_at?: string | null; problem_at?: string | null };
+export type BrandDay = { sales: number; orders: number; keyIn: number; success: number; problem: number; ret: number };
+
+// Sales follow the Dashboard: total_sale of orders dated today, no open Pospada booking, no Rejected.
+// Success / Return = status changed today (status_changed_at, trigger). Problem = flagged today
+// (problem_at, trigger on seos) and still Shipped, so a solved or returned parcel is not counted twice.
+export function brandDay(rows: DayRow[], today: string, startMs: number): Omit<BrandDay, 'keyIn'> {
+  const since = (iso?: string | null) => !!iso && Date.parse(iso) >= startMs;
+  const d = { sales: 0, orders: 0, success: 0, problem: 0, ret: 0 };
+  for (const r of rows) {
+    const st = r.delivery_status || 'Pending';
+    if (r.date_order === today && !(r.pospada_date && st === 'Pending') && st !== 'Rejected') { d.orders++; d.sales += Number(r.total_sale) || 0; }
+    if (st === 'Success' && since(r.status_changed_at)) d.success++;
+    if (st === 'Return' && since(r.status_changed_at)) d.ret++;
+    if (st === 'Shipped' && since(r.problem_at)) d.problem++;
+  }
+  d.sales = Math.round(d.sales * 100) / 100;
+  return d;
+}
+
+const rmc = (n: number) => `RM${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export function buildSummary(date: string, a: BrandDay, k: BrandDay): string {
+  const block = (name: string, keyLabel: string, b: BrandDay) => [`*${name}*`, `Total Sales: ${rmc(b.sales)} (${b.orders} order)`,
+    `${keyLabel}: ${b.keyIn}`, `Total Success: ${b.success}`, `Total Problem Order: ${b.problem}`, `Total Return: ${b.ret}`];
+  return [`📊 *Ringkasan hari ini* ${date}`, '', ...block('AJWA', 'Total Key In Order', a), '', ...block('AL KAUSSAR', 'Total Key In Sheet', k)].join('\n');
+}

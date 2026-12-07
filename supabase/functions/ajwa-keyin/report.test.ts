@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, stuckWhy, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, stuckWhy, brandDay, buildSummary, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -235,4 +235,53 @@ test('buildDaily: AWB changed / CBS after tracking is an owner action; orphan US
   assert.match(r, /❔ \*Parcel USERAJWA tiada order hidup dalam PeningOrder\* \(2\)/);
   assert.match(r, /• 630000000010 #151000010 \(05\/12\/2026\) — On Delivery \[KOTA\] — tiada order/);
   assert.match(r, /• 630000000011 #151000011 \(04\/12\/2026\) — status Bizapp belum ada — order ON-11 Cancelled/);
+});
+
+// Owner 07/12: the daily WhatsApp is a short summary of TODAY only, per brand.
+const START = Date.parse('2026-12-06T16:00:00Z'); // 07/12 00:00 MYT
+test('brandDay: sales = orders dated today, without open Pospada bookings or Rejected', () => {
+  const d = brandDay([
+    { date_order: '2026-12-07', total_sale: 100, delivery_status: 'Pending' },
+    { date_order: '2026-12-07', total_sale: '50.5', delivery_status: 'Shipped' },
+    { date_order: '2026-12-07', total_sale: 70, delivery_status: 'Pending', pospada_date: '2026-12-20' }, // booking
+    { date_order: '2026-12-07', total_sale: 80, delivery_status: 'Rejected' },
+    { date_order: '2026-12-06', total_sale: 999, delivery_status: 'Pending' },
+  ], '2026-12-07', START);
+  assert.equal(d.sales, 150.5);
+  assert.equal(d.orders, 2);
+});
+
+test('brandDay: success / return = status changed today; problem = flagged today and still Shipped', () => {
+  const d = brandDay([
+    { date_order: '2026-12-03', total_sale: 1, delivery_status: 'Success', status_changed_at: '2026-12-07T02:00:00Z' },
+    { date_order: '2026-12-03', total_sale: 1, delivery_status: 'Success', status_changed_at: '2026-12-06T15:59:00Z' }, // yesterday MYT
+    { date_order: '2026-12-02', total_sale: 1, delivery_status: 'Return', status_changed_at: '2026-12-07T05:00:00Z', problem_at: '2026-12-07T05:00:00Z' },
+    { date_order: '2026-12-04', total_sale: 1, delivery_status: 'Shipped', problem_at: '2026-12-07T03:00:00Z' },
+    { date_order: '2026-12-04', total_sale: 1, delivery_status: 'Success', status_changed_at: '2026-12-07T09:00:00Z', problem_at: '2026-12-07T01:00:00Z' }, // solved
+    { date_order: '2026-12-04', total_sale: 1, delivery_status: 'Shipped', problem_at: '2026-12-05T03:00:00Z' }, // older problem
+  ], '2026-12-07', START);
+  assert.deepEqual({ success: d.success, ret: d.ret, problem: d.problem, orders: d.orders }, { success: 2, ret: 1, problem: 1, orders: 0 });
+});
+
+test('buildSummary: the five lines per brand the owner asked for, nothing else', () => {
+  const r = buildSummary('07/12',
+    { sales: 1234.5, orders: 12, keyIn: 10, success: 8, problem: 1, ret: 0 },
+    { sales: 567, orders: 5, keyIn: 4, success: 3, problem: 0, ret: 1 });
+  assert.equal(r, [
+    '📊 *Ringkasan hari ini* 07/12',
+    '',
+    '*AJWA*',
+    'Total Sales: RM1,234.50 (12 order)',
+    'Total Key In Order: 10',
+    'Total Success: 8',
+    'Total Problem Order: 1',
+    'Total Return: 0',
+    '',
+    '*AL KAUSSAR*',
+    'Total Sales: RM567.00 (5 order)',
+    'Total Key In Sheet: 4',
+    'Total Success: 3',
+    'Total Problem Order: 0',
+    'Total Return: 1',
+  ].join('\n'));
 });
