@@ -147,6 +147,11 @@ test('keyedMessage: header + one line per keyed order in the owner format; nothi
   assert.equal(keyedMessage([], names), null);
 });
 
+test('keyedMessage: a re-keyed order says which old Bizapp order it replaces', () => {
+  const m = keyedMessage([{ sale: 'ON-4', nama: 'SITI UJIAN', staff: 'PO-1', combo: 'COMBO D', price: 150, jenis: 'POS', bizId: '558', rekeyOf: '151000001' }], { 'PO-1': 'Ali' });
+  assert.equal(m, ['✅ AJWA siap key-in Bizapp (1 order)', 'ON-4 SITI UJIAN (Ali) — COMBO D — RM150 POS — #558 — key in semula (ganti #151000001)'].join('\n'));
+});
+
 // Owner-only decisions stay as before (still open with the owner); fails/returns/tracking go to the team + daily report.
 test('ajwaAlert: only decision items and errors; nothing when there are none', () => {
   const names = { 'PO-1': 'Ali' };

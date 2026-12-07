@@ -17,7 +17,8 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, OWN_AGENT, PID, P } from "./logic.ts";
+import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
 
@@ -25,7 +26,6 @@ const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
 const KEYIN_START_MS = 75_000; // a live save + lookup can take ~60 s: never start one later than this
 const MAX_KEYIN = 20; // per run, safety cap
-const WA_SEND = "https://dev-muse-automaton-production.up.railway.app/api/send";
 const LABEL: Record<string, string> = {
   [P.A]: "(P.RAMADAN)(COMBO A)", [P.C]: "(P.RAMADAN)(COMBO C)", [P.D]: "(P.RAMADAN)(COMBO D)",
   [P.F]: "(P.RAMADAN)(COMBO F)", [P.K2]: "(AT-K2) SK AJWA TALBINAH 2 KOTAK", [P.K2C]: "(AT-K2-COCO)",
@@ -43,19 +43,6 @@ const dmy = (iso: string) => { const s = new Date(new Date(iso).getTime() + 8 * 
 const todayDmy = () => { const s = mytNow(); return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`; };
 const err = (e: unknown) => String((e as any)?.message || e);
 
-// ---- Bizapp form API ------------------------------------------------------------------
-const BZ_URL = (api: string) => `https://web.bizapp.my/jomtrack_web/www/jomtrack/examples/inline-pages/apigeneratorweb.php?api_name=${api}&TX=${Math.random()}`;
-async function bz(api: string, body: Record<string, string>, timeoutMs = 30_000): Promise<any> {
-  const r = await fetch(BZ_URL(api), {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8", "x-requested-with": "XMLHttpRequest" },
-    body: new URLSearchParams(body).toString(), signal: AbortSignal.timeout(timeoutMs),
-  });
-  const t = (await r.text()).replace(/^\uFEFF/, "").trim();
-  if (!r.ok) throw new Error(`${api} HTTP ${r.status}`);
-  if (t === "" || t === '""') return [];
-  try { return JSON.parse(t); } catch { return { __raw: t.slice(0, 300) }; }
-}
 // Postcode -> town/state table for the address tidy (public dataset, ~2.9k rows; PostgREST pages of 1000).
 async function loadGaz(admin: any): Promise<Gaz> {
   const rows: any[] = [];
@@ -72,14 +59,6 @@ async function loadGaz(admin: any): Promise<Gaz> {
 const awbNote = (mixNote: string, instr: string) => [mixNote, instr].filter(Boolean).join(" - ");
 // GANTI = a replacement for a parcel that went wrong (nota_staff "GANTI 63xxxxxxxxxx"). Owner decides (Susu Ajwa (e)).
 const ganti = (nota: string) => { const m = /GANTI/i.test(nota) ? /\b(63\d{10})\b/.exec(nota) : null; return m ? m[1] : ""; };
-
-// A list call that did not return a list is an error, never "nothing found" (that would skip the dupe check).
-function asList(api: string, v: any): any[] {
-  if (!Array.isArray(v)) throw new Error(`${api}: respons bukan senarai ${JSON.stringify(v).slice(0, 120)}`);
-  const items = v.filter((x) => x && typeof x === "object" && x.id);
-  if (items.some((x) => x.hpno === undefined && x.customername === undefined)) throw new Error(`${api}: bentuk data tidak dikenali`);
-  return items;
-}
 
 serve(async (req) => {
   const startedAt = Date.now();
@@ -98,7 +77,8 @@ serve(async (req) => {
   const dry = url.searchParams.get("dry") === "1" || conf.ajwa_live !== true || !String(conf.notify_phone || "").trim();
   const run = crypto.randomUUID().slice(0, 8);
 
-  const out = { run, dry, keyed: [] as any[], held: [] as any[], tracking: [] as any[], changed: [] as any[], locked: [] as any[], flags: [] as any[], pospada: [] as any[], errors: [] as string[] };
+  const out = { run, dry, keyed: [] as any[], held: [] as any[], tracking: [] as any[], changed: [] as any[], locked: [] as any[], flags: [] as any[], pospada: [] as any[], errors: [] as string[],
+    oldBz: [] as any[] }; // Bizapp orders the owner cancelled / replaced (Cancel button, re-key): HQ status
   let report = "";
   let bundleIds: string[] = [];
   try {
@@ -127,12 +107,7 @@ serve(async (req) => {
     }
 
     // Login once per run (the token changes on every login).
-    const login = await bz("TRACK_LOGIN", { DOMAIN: "", username: cred.username || "", password: cred.password || "", platform: "BROWSER", regid: "null" });
-    const L = Array.isArray(login) ? login[0] : login;
-    if (!L || L.STATUS !== "1" || !L.MYTOKEN) throw new Error("Bizapp login gagal");
-    const TOKEN = String(L.MYTOKEN), TOKEN2 = String(L.MYTOKEN2 || "");
-    const doneBy = async (keyword: string) => asList("DONE", await bz("TRACK_LIST_DONETRACKINGNO_BYKEYWORD", { DOMAIN: "", pid: PID, keyword, TOKEN }));
-    const pendingList = async () => asList("PENDING", await bz("TRACK_LIST_PENDINGTRACKINGNO_1000RECORDS", { DOMAIN: "", pid: PID, tahuntahun: "", jenissort: "", keyword: "", TOKEN, TOKEN2 }));
+    const { TOKEN, doneBy, pendingList } = await bzLogin(cred);
 
     if (url.searchParams.get("verify") === "1") {
       const body = await req.json().catch(() => ({}));
@@ -149,9 +124,30 @@ serve(async (req) => {
       if (String(r.bizapp_order_id || "").startsWith("LOCK:")) continue; // reported, with its reason, by the lock list below
       const bizId = /^\d+$/.test(r.bizapp_order_id || "") ? r.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(r.seos || "") || [])[1] || "");
       if (!bizId || Date.now() - startedAt > MAX_MS) continue;
+      const k = r.bizapp_keyin || {};
+      if (k.cancel?.done_at) continue; // HQ already cancelled this Bizapp order (CBS) — nothing to track
       try {
+        const hit = (await doneBy(bizId)).find((x) => String(x.id) === bizId);
+        // CBS = HQ cancelled it (Susu Ajwa). Recorded once and reported for the owner's decision — never the
+        // "bukan format J&T" flag. The order is NOT re-keyed by itself: the owner clears Parcel Status for that.
+        if (hit && /^cbs$/i.test(String(hit.trackingno || "").trim())) {
+          const asked = k.cancel?.biz === bizId;
+          if (!dry) {
+            const { error } = await admin.from("customer_purchases").update({
+              seos: `Bizapp #${bizId} dibatalkan HQ`,
+              bizapp_keyin: { ...k, cancel: { ...(asked ? k.cancel : { biz: bizId, by: "HQ" }), done_at: new Date().toISOString() } },
+            }).eq("id", r.id).eq("owner_user_id", OWNER).or('tracking_number.is.null,tracking_number.eq.""');
+            if (error) throw error;
+          }
+          out.oldBz.push({ ...brief(r), bizId, once: true, why: `Bizapp #${bizId} dibatalkan HQ${asked ? " (Cancel)" : " — TANPA diminta"}; order masih ${r.delivery_status}` +
+            ` — kosongkan Parcel Status untuk key in semula, atau batalkan order` });
+          continue;
+        }
+        if (k.cancel?.biz === bizId && !String(hit?.trackingno || "").trim()) {
+          out.oldBz.push({ ...brief(r), bizId, why: `Cancel #${bizId} dihantar ${dmy(k.cancel.at)} — HQ belum batalkan` });
+        }
         // Only our own USERAJWA row, J&T 63xxxxxxxxxx, same phone (Susu Ajwa A5) — never a Ninja placeholder.
-        const t5 = a5Track((await doneBy(bizId)).find((x) => String(x.id) === bizId), r.phone_customer);
+        const t5 = a5Track(hit, r.phone_customer);
         if (!t5) continue;
         if ("flag" in t5) { out.flags.push({ ...brief(r), bizId, why: t5.flag }); continue; }
         const trk = t5.trk;
@@ -166,13 +162,41 @@ serve(async (req) => {
       } catch (e) { out.errors.push(`A5 ${r.id_sale}: ${err(e)}`); }
     }
 
-    // Mix/price changed after the robot keyed it (top of the report) — reported once per change.
+    // Re-keyed orders (owner cleared Parcel Status): watch the OLD Bizapp order until HQ cancels it (CBS) —
+    // Susu Ajwa rule B, listed in the daily report until then. If HQ ships it anyway, reported once (2 parcels).
+    const { data: rekeyed, error: rkErr } = await admin.from("customer_purchases").select(COLS)
+      .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).not("bizapp_keyin->>rekey_of", "is", null)
+      .is("bizapp_keyin->>rekey_done", null).not("bizapp_order_id", "is", null).limit(200);
+    if (rkErr) throw rkErr;
+    for (const r of rekeyed || []) {
+      const k = r.bizapp_keyin || {};
+      const old = String(k.rekey_of || ""), now = String(r.bizapp_order_id || "");
+      if (!/^\d+$/.test(old) || !/^\d+$/.test(now) || now === old || Date.now() - startedAt > MAX_MS) continue;
+      try {
+        const st = bzOrderState((await doneBy(old)).find((x) => String(x.id) === old), false, r.phone_customer);
+        if (st.state === "cancelled" || st.state === "tracked") {
+          if (!dry) {
+            const { error } = await admin.from("customer_purchases").update({ bizapp_keyin: { ...k, rekey_done: st.state === "cancelled" ? "CBS" : `TRK:${st.trk}` } })
+              .eq("id", r.id).eq("owner_user_id", OWNER);
+            if (error) throw error;
+          }
+          if (st.state === "tracked") out.oldBz.push({ ...brief(r), bizId: old, once: true, why: `Bizapp lama #${old} SUDAH DIPROSES HQ (tracking ${st.trk}) walaupun diganti #${now} — 2 parcel mungkin keluar, semak` });
+        } else {
+          out.oldBz.push({ ...brief(r), bizId: old, why: st.state === "other" ? `Bizapp lama #${old} (diganti #${now}): ${st.why}` : `Bizapp lama #${old} belum dibatalkan HQ (diganti #${now}) — minta HQ batalkan` });
+        }
+      } catch (e) { out.errors.push(`Ganti ${r.id_sale}: ${err(e)}`); }
+    }
+
+    // Mix/price/payment changed after the robot keyed it (top of the report) — reported once per change.
+    // Not for an order the owner already cancelled in Bizapp (Cancel button): that change is the reason.
     for (const r of keyedRows || []) {
       const k = r.bizapp_keyin;
-      if (!k) continue;
-      const nowKey = `${r.bundle_id}|${Number(r.total_sale)}`;
-      if ((k.bundle_id === r.bundle_id && Number(k.price) === Number(r.total_sale)) || k.change_reported === nowKey) continue;
-      out.changed.push({ ...brief(r), bizId: r.bizapp_order_id, was: `${k.bundle_name || ""} RM${k.price}`, now: `${bname.get(r.bundle_id) || ""} RM${r.total_sale}` });
+      if (!k || k.cancel) continue;
+      const nowKey = keyChange(k, r);
+      if (!nowKey || k.change_reported === nowKey) continue;
+      const nowJenis = nowKey.split("|")[2];
+      out.changed.push({ ...brief(r), bizId: r.bizapp_order_id, was: `${k.bundle_name || ""} RM${k.price}${k.jenis ? ` ${k.jenis}` : ""}`,
+        now: `${bname.get(r.bundle_id) || ""} RM${r.total_sale} ${nowJenis}` });
       if (!dry) await admin.from("customer_purchases").update({ bizapp_keyin: { ...k, change_reported: nowKey } }).eq("id", r.id);
     }
 
@@ -221,7 +245,10 @@ serve(async (req) => {
     let keyedCount = 0;
     for (const r of queue) {
       const b = brief(r);
-      const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why, ...extra });
+      // Owner 2026-12-07: a released order (parcel status cleared in Logistic) is keyed in again as a NEW Bizapp
+      // order: no GANTI hold and no duplicate checks (PeningOrder or Bizapp). The data checks below still apply.
+      const rk = rekeyOf(r);
+      const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why: rk ? `Key in semula (ganti #${rk}): ${why}` : why, ...extra });
       const late = Date.now() - startedAt > (dry ? MAX_MS : KEYIN_START_MS);
       if (late || keyedCount >= MAX_KEYIN) { hold("Ditangguh ke run seterusnya (had masa/bilangan)"); continue; }
       const bundle = bname.get(r.bundle_id) || "";
@@ -240,12 +267,12 @@ serve(async (req) => {
       const hp = bzPhone(r.phone_customer);
       if (!hp) { hold(`No telefon tidak sah: ${r.phone_customer || "-"}`); continue; }
       const gt = ganti(nota);
-      if (gt) { hold(`Order GANTI ${gt} — keputusan owner (cadangan nota AWB "GANTI ${gt} - DAH BAYAR")`); continue; }
+      if (gt && !rk) { hold(`Order GANTI ${gt} — keputusan owner (cadangan nota AWB "GANTI ${gt} - DAH BAYAR")`); continue; }
       const tidy = tidyAddress(r, gaz);
       const address = tidy.address;
       if (!tidy.postcode) { hold("Alamat tiada poskod sah (dalam alamat & kolum poskod) — semak"); continue; }
       const mine = { products: plan.products, mix, address };
-      const po = poDupes(hp, poKeyed, mine, new Date());
+      const po = rk ? { hold: null, repeat: [] as PoKeyed[] } : poDupes(hp, poKeyed, mine, new Date());
       if (po.hold) {
         const h = po.hold;
         hold(`No telefon sama dengan ${h.sale}${h.bizId ? ` #${h.bizId}` : ""} (${h.bundle}) dalam 7 hari — ${h.thisRun && !samePack(mine, h.pack) ? "pek lain, alamat sama" : "pek sama"}: mungkin order berganda`);
@@ -263,21 +290,23 @@ serve(async (req) => {
 
       let claimed = false;
       try {
-        const inPend = pend.find((x) => !ourNew.has(String(x.id)) && (String(x.hpno || "").replace(/\D/g, "").endsWith(key) || bzName(x.customername) === name));
-        if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
-        const dd = splitDupes(await doneBy(key), hp, mine, new Date());
-        if (dd.same.length) {
-          const h = dd.same[0];
-          hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
-          continue;
+        if (!rk) {
+          const inPend = pend.find((x) => !ourNew.has(String(x.id)) && (String(x.hpno || "").replace(/\D/g, "").endsWith(key) || bzName(x.customername) === name));
+          if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
+          const dd = splitDupes(await doneBy(key), hp, mine, new Date());
+          if (dd.same.length) {
+            const h = dd.same[0];
+            hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
+            continue;
+          }
+          info2.push(...dd.other.map((h) => `pelanggan ulang: ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`));
         }
-        info2.push(...dd.other.map((h) => `pelanggan ulang: ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`));
         const infos = await Promise.all(plan.products.map(productInfo));
         if (infos.some((i) => !i.ok)) { hold(`Produk Bizapp berubah (${infos.map((i) => i.name || "?").join(" + ")}) — semak id combo`); continue; }
         const agent = infos.reduce((s, i) => s + i.agent, 0);
         const weight = infos.reduce((s, i) => s + i.weight, 0);
         const combo = plan.products.map((p) => SHORT[p]).join(" + ") + (note ? ` + nota "${note}"` : "");
-        const line = { ...b, combo, mix: `${mix.susu} susu ${mix.coco} coco`, jenis: cod ? "CODK" : "POS", price, address };
+        const line = { ...b, combo, mix: `${mix.susu} susu ${mix.coco} coco`, jenis: cod ? "CODK" : "POS", price, address, ...(rk ? { rekeyOf: rk } : {}) };
         if (islandPostcode(address)) out.flags.push({ ...b, why: "Alamat pulau (Pangkor 32300) — pastikan HQ boleh hantar" });
         const infoFlags = () => { for (const w of info2) out.flags.push({ ...b, why: w }); };
 
@@ -296,8 +325,9 @@ serve(async (req) => {
         if (!lk?.length) { hold("Order berubah semasa run (pospada/tracking/bundle/harga/telefon/status) — tidak di-key in, run seterusnya semak semula"); continue; }
         mark(""); claimed = true;
 
+        // Susu Ajwa rule B: a re-key tells HQ which old order it replaces (NOTA, not on the AWB).
         const form = saveForm({ name, address, hpno: hp, products: plan.products, note, price, cod, agent, weight,
-          date: todayDmy(), token: TOKEN, rand: String(Math.random()) });
+          date: todayDmy(), token: TOKEN, rand: String(Math.random()), hqNote: rk ? `GANTI #${rk} (BATAL)` : "" });
         const before = new Set(pend.map((x) => String(x.id)));
         let saveResp: any = null;
         try { saveResp = await bz("TRACK_SAVE_ORDER_MULTIPLE_NEW", form, 45_000); } catch (e) { saveResp = { __error: err(e) }; }
@@ -308,12 +338,12 @@ serve(async (req) => {
         for (let t = 0; t < 3 && !bizId; t++) {
           await sleep(t === 0 ? 2500 : 5000);
           pend = await pendingList();
-          const mine = pend.filter((x) => !before.has(String(x.id)) && String(x.hpno || "").replace(/\D/g, "").endsWith(key) && bzName(x.customername) === name);
+          const mine = pend.filter((x) => !before.has(String(x.id)) && String(x.id) !== rk && String(x.hpno || "").replace(/\D/g, "").endsWith(key) && bzName(x.customername) === name);
           if (mine.length === 1) bizId = String(mine[0].id);
           if (!bizId) {
             const today = todayDmy();
             const done = (await doneBy(key)).filter((x) => x.createdbypenggunaid === OWN_AGENT && String(x.transactiondate).startsWith(today) &&
-              bzProducts(x).sort().join(",") === [...plan.products].sort().join(",") && !before.has(String(x.id)));
+              bzProducts(x).sort().join(",") === [...plan.products].sort().join(",") && !before.has(String(x.id)) && String(x.id) !== rk);
             if (done.length === 1) bizId = String(done[0].id);
           }
         }
@@ -325,7 +355,8 @@ serve(async (req) => {
         ourNew.add(bizId);
         const mk = poKeyed.find((k) => k.thisRun && k.sale === r.id_sale);
         if (mk) mk.bizId = bizId;
-        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run };
+        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}),
+          ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}) };
         const { error: uErr } = await admin.from("customer_purchases").update({
           bizapp_order_id: bizId, bizapp_keyin: snapshot, delivery_status: "Shipped", date_processed: todayYmd(),
           seos: `Dah key in Bizapp #${bizId} - tunggu tracking HQ`,
@@ -487,6 +518,13 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   d.holds = aLast?.summary?.held || [];
   d.locked = aLast?.summary?.locked || [];
+  // Cancelled / replaced Bizapp orders: one-time events (HQ cancelled, old order shipped anyway) from every run
+  // since the last daily; "still waiting for HQ" only from the latest run (it may have been cancelled since).
+  const seenOld = new Set<string>();
+  for (const x of [...(aLogs || []).flatMap((l: any) => (l.summary?.oldBz || []).filter((o: any) => o.once)), ...(aLast?.summary?.oldBz || []).filter((o: any) => !o.once)]) {
+    const key = `${x.sale}|${x.why}`;
+    if (!seenOld.has(key)) { seenOld.add(key); d.holds.push(x); }
+  }
 
   // KAUSSAR: live sheet runs since the last daily (the sheet is the source for the box and Tunggu remit).
   const { data: kLogs } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "kaussar-sheet-sync").eq("dry", false)
@@ -516,18 +554,6 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
 }
 
 // PeningBot gateway (HTTP is always 200; success is body.status). PeningOrder's active admin_device.
-async function sendWa(admin: any, phone: string, message: string): Promise<boolean> {
-  if (!phone) return false;
-  const { data } = await admin.from("admin_device").select("instance").eq("active", true).limit(1).maybeSingle();
-  if (!data?.instance) return false;
-  try {
-    const r = await fetch(WA_SEND, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ device_id: data.instance, number: phone, message }) });
-    const j = await r.json().catch(() => ({}));
-    return r.ok && j?.status !== false;
-  } catch { return false; }
-}
-
 // Diffs leave Supabase masked: letters -> x, digits -> 9; postcodes (5 digits), state names and
 // punctuation kept so the address SHAPE can be compared without customer data.
 const KEEP = /^(JOHOR|KEDAH|KELANTAN|MELAKA|NEGERI|SEMBILAN|PAHANG|PULAU|PINANG|PENANG|PERAK|PERLIS|SABAH|SARAWAK|SELANGOR|TERENGGANU|KUALA|LUMPUR|PUTRAJAYA|LABUAN|WP|MALAYSIA|SUSU|COCO|COKLAT|ASLI|ORIGINAL|ORI|KOTAK)$/;

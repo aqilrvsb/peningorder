@@ -29,6 +29,7 @@ import {
 import { getMalaysiaDate, getMalaysiaStartOfMonth, formatDMY, fetchAllRows } from "@/lib/utils";
 import { AUDIT_MODE } from "@/lib/audit";
 import { processPospada } from "@/lib/pospada";
+import { parcelStatusEdit, ajwaCancelTarget } from "@/lib/parcelStatus";
 import { TablePagination } from "@/components/TablePagination";
 import {
   Clock,
@@ -157,6 +158,7 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
     notaStaff: "",
     productId: "",
     kurier: "",
+    parcelStatus: "",
   });
 
   // Fetch all bundles for dropdown - using logistic_bundles table
@@ -175,7 +177,7 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("logistic_bundles")
-        .select("id, name, sku, base_cost, hq_cost, weight, kos_postage_sm, kos_postage_ss, postage_cod, commission_rm")
+        .select("id, name, sku, base_cost, hq_cost, weight, kos_postage_sm, kos_postage_ss, postage_cod, commission_rm, skip_courier")
         .eq("is_active", true)
         .order("name", { ascending: true });
       if (error) throw error;
@@ -595,6 +597,42 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
     queryClient.invalidateQueries({ queryKey: ["logistic-order"] });
   };
 
+  // AJWA Cancel (owner 2026-12-07): ajwa-cancel first asks Bizapp for a tracking (the automation only checks
+  // every 6 hours). Tracked -> tracking written, cannot cancel. Untracked -> "BATAL - JANGAN PROSES" note on the
+  // Bizapp order for HQ to cancel. The order itself stays Pending (clear Parcel Status to key in a new one).
+  const [cancellingAjwaId, setCancellingAjwaId] = useState<string | null>(null);
+  const handleAjwaCancel = async (order: any) => {
+    const bizId = ajwaCancelTarget(order);
+    if (!bizId) return;
+    const go = await Swal.fire({
+      icon: "warning",
+      title: `Cancel order Bizapp #${bizId}?`,
+      html: `${order.id_sale || ""} ${order.name_customer || ""}<br><br>Sistem semak Bizapp dulu:<br>` +
+        `• Jika <b>sudah ada tracking</b> → tracking dikemas kini, order <b>tidak boleh</b> cancel.<br>` +
+        `• Jika <b>belum ada tracking</b> → nota <b>"BATAL - JANGAN PROSES"</b> ditulis di Bizapp dan HQ diminta batalkan.`,
+      showCancelButton: true,
+      confirmButtonText: "Ya, cancel",
+      cancelButtonText: "Tidak",
+      confirmButtonColor: "#dc2626",
+    });
+    if (!go.isConfirmed) return;
+    setCancellingAjwaId(order.id);
+    try {
+      const { data, error } = await supabase.functions.invoke("ajwa-cancel", { body: { purchaseId: order.id } });
+      if (error) throw error;
+      await Swal.fire({
+        icon: data?.ok ? "success" : data?.tracked ? "info" : "error",
+        title: data?.ok ? "Cancel" : data?.tracked ? "Tidak boleh cancel" : "Cancel gagal",
+        text: data?.message || "Tiada respons",
+      });
+      queryClient.invalidateQueries({ queryKey: ["logistic-order"] });
+    } catch (e: any) {
+      toast.error(e?.message || "Cancel gagal");
+    } finally {
+      setCancellingAjwaId(null);
+    }
+  };
+
   // Inline-edit the order's Tarikh Order via the date cell's calendar picker.
   const [savingDateId, setSavingDateId] = useState<string | null>(null);
   const handleDateOrderChange = async (order: any, value: string) => {
@@ -832,6 +870,7 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
       notaStaff: order.nota_staff || "",
       productId: order.bundle_id || "",
       kurier: order.kurier || "",
+      parcelStatus: order.seos || "",
     });
     setEditDialogOpen(true);
   };
@@ -844,13 +883,26 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
     const isPickup = editForm.paymentMethod === "Pickup";
     if (!isPickup && !editForm.kurier) { toast.error("Pilih kurier"); return; }
 
+    // Parcel Status (owner 2026-12-07): clearing it on an order keyed into Bizapp (AJWA) = key in again as a NEW
+    // Bizapp order on the next automation run, with no duplicate check (src/lib/parcelStatus.ts).
+    const seosEdit = editForm.parcelStatus.trim() !== String(editingOrder.seos || "").trim()
+      ? parcelStatusEdit(editingOrder, editForm.parcelStatus, new Date().toISOString()) : null;
+    if (seosEdit?.blocked) { toast.error(seosEdit.blocked); return; }
+    if (seosEdit?.rekeyOf && !window.confirm(
+      `Kosongkan Parcel Status = key in semula order ini ke Bizapp sebagai order BARU (ganti #${seosEdit.rekeyOf}).\n\n` +
+      `• Tiada semakan dobel — order baru di-key in pada run seterusnya (6am / 12pm / 6pm / 12am) dan jadi Shipped.\n` +
+      `• Order lama #${seosEdit.rekeyOf}: pastikan HQ batalkan (tekan Cancel jika belum).\n` +
+      `• Tracking lama (jika ada) dikosongkan.\n\nTeruskan?`)) return;
+
     setIsSavingEdit(true);
 
     try {
       // Order Pospada: a booking is only edited — no courier cancel / booking until it is Processed.
       const hasExistingTracking = !!editingOrder.tracking_number && !pospada;
       const PD_COURIERS = ['Ninjavan', 'Poslaju', 'JNT', 'DHL', 'SPX'];
-      const isPdOrder = PD_COURIERS.some((c) => editingOrder?.kurier?.includes(c));
+      // A "Tanpa tracking" bundle (skip_courier, e.g. AJWA via Bizapp) has no ParcelDaily booking to cancel —
+      // its tracking comes from HQ and must never be cancelled/cleared by an edit.
+      const isPdOrder = PD_COURIERS.some((c) => editingOrder?.kurier?.includes(c)) && !editingOrder?.bundle?.skip_courier;
 
       // Step 1: If has existing PD tracking, cancel it first (refunds credit)
       if (hasExistingTracking && isPdOrder) {
@@ -922,6 +974,8 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
         updateData.waybill_url = null; // the old label belongs to the cancelled booking
       }
 
+      if (seosEdit) Object.assign(updateData, seosEdit.patch);
+
       const { error: updateError } = await supabase
         .from("customer_purchases")
         .update(updateData)
@@ -934,7 +988,10 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
       const PD_COURIER_CODES: Record<string, string> = {
         Poslaju: 'poslaju', Ninjavan: 'ninjavan', JNT: 'jnt', DHL: 'dhl', SPX: 'spx',
       };
-      const matchedCourier = pospada ? undefined : Object.keys(PD_COURIER_CODES).find((c) => selectedKurier.includes(c));
+      // "Tanpa tracking" bundles are never booked (parceldaily-order refuses them; the edit then showed an error).
+      const selBundle: any = allProducts.find((p: any) => p.id === (editForm.productId || editingOrder.bundle_id)) || editingOrder.bundle;
+      const skipCourier = !!(selBundle?.skip_courier ?? editingOrder.bundle?.skip_courier);
+      const matchedCourier = pospada || skipCourier ? undefined : Object.keys(PD_COURIER_CODES).find((c) => selectedKurier.includes(c));
 
       if (matchedCourier) {
         toast.info("Generating new tracking...");
@@ -990,6 +1047,8 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
         toast.success(hasExistingTracking && isPdOrder
           ? "Order ditukar ke Self Pickup — tracking lama dibatalkan & dikosongkan"
           : "Order ditukar ke Self Pickup");
+      } else if (seosEdit?.rekeyOf) {
+        toast.success(`Order dikemaskini — akan di-key in semula ke Bizapp (ganti #${seosEdit.rekeyOf}) pada run seterusnya`);
       } else {
         toast.success("Order updated successfully");
       }
@@ -1482,6 +1541,19 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
                               >
                                 <Pencil className="w-3 h-3" />
                               </Button>
+                              {!pospada && ajwaCancelTarget(order) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 gap-1 border-red-300 px-2 text-xs text-red-600 hover:bg-red-50 dark:border-red-500/40 dark:hover:bg-red-500/10"
+                                  onClick={() => handleAjwaCancel(order)}
+                                  disabled={cancellingAjwaId === order.id}
+                                  title={`Batalkan order Bizapp #${ajwaCancelTarget(order)} (semak tracking di Bizapp dulu)`}
+                                >
+                                  {cancellingAjwaId === order.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Ban className="h-3 w-3" />}
+                                  Cancel
+                                </Button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1685,6 +1757,23 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
                 onChange={(e) => setEditForm({ ...editForm, notaStaff: e.target.value })}
                 placeholder="Staff notes..."
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="parcelStatus">Parcel Status</Label>
+              <Input
+                id="parcelStatus"
+                value={editForm.parcelStatus}
+                onChange={(e) => setEditForm({ ...editForm, parcelStatus: e.target.value })}
+                placeholder="(kosong)"
+              />
+              {editingOrder && editForm.parcelStatus.trim() === "" && (editingOrder.seos || "").trim() !== "" &&
+                parcelStatusEdit(editingOrder, "", "").rekeyOf && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  Kosong = <b>key in semula</b> sebagai order Bizapp BARU (ganti #{parcelStatusEdit(editingOrder, "", "").rekeyOf}) pada run
+                  automation seterusnya (6am / 12pm / 6pm / 12am), tanpa semakan dobel. Tracking baru ditulis bila HQ proses.
+                </p>
+              )}
             </div>
 
             {editingOrder && editForm.paymentMethod === "Pickup" && (

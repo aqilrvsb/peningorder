@@ -140,10 +140,11 @@ export function buildDaily(d: DailyData): string {
 const rmP = (n: number) => { const v = Number(n) || 0; return `RM${Number.isInteger(v) ? v : v.toFixed(2)}`; };
 const staffOf = (names: Record<string, string>, staff: string) => names[staff] || staff || '-';
 
-export function keyedMessage(keyed: (Who & { combo: string; price: number; jenis: string; bizId: string })[], names: Record<string, string>): string | null {
+export function keyedMessage(keyed: (Who & { combo: string; price: number; jenis: string; bizId: string; rekeyOf?: string })[], names: Record<string, string>): string | null {
   if (!keyed.length) return null;
   return [`✅ AJWA siap key-in Bizapp (${keyed.length} order)`,
-    ...keyed.map((k) => `${k.sale} ${k.nama} (${staffOf(names, k.staff)}) — ${k.combo} — ${rmP(k.price)} ${k.jenis} — #${k.bizId}`)].join('\n');
+    ...keyed.map((k) => `${k.sale} ${k.nama} (${staffOf(names, k.staff)}) — ${k.combo} — ${rmP(k.price)} ${k.jenis} — #${k.bizId}` +
+      (k.rekeyOf ? ` — key in semula (ganti #${k.rekeyOf})` : ''))].join('\n');
 }
 
 // Owner-only decisions (mix/price changed after key-in, unclear saves, holds incl. GANTI, flags) and errors.

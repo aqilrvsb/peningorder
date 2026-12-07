@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/ajwa-keyin/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress as bzAddr, makeGaz, tierOk, saveForm, dupeHits, bzProducts, notaMix, a5Track, poDupe } from './logic.ts';
+import { parseMix, planCombo, bzName, bzPhone, phoneKey, bzAddress as bzAddr, makeGaz, tierOk, saveForm, dupeHits, bzProducts, notaMix, a5Track, poDupe, rekeyOf, bzOrderState, keyChange, cancelTarget, batalForm, UPDATE_KEYS } from './logic.ts';
 import type { AddrRow } from './logic.ts';
 import fs from 'node:fs';
 // The address tidy runs with the postcode table in production (my_postcodes = this public dataset).
@@ -425,4 +425,127 @@ test('poDupes: PeningOrder 7 days -> same pack holds; other pack is a repeat; sa
   assert.equal(otherAddr.hold, null);
   assert.deepEqual(otherAddr.repeat.map((x) => x.sale), ['ON-05']);
   assert.equal(poDupes('60199000009', [k('ON-06', [A], { susu: 4, coco: 0 }, '2026-12-05T00:00:00Z')], mine, now).hold, null);
+});
+
+// Owner 2026-12-07: clearing an AJWA order's parcel status in Logistic → Pending = key it into Bizapp again as a NEW
+// order. The UI releases the order (bizapp_order_id cleared) and keeps the old Bizapp id in bizapp_keyin.rekey_of.
+test('rekeyOf: only a released order (no bizapp_order_id) carrying rekey_of is a re-key', () => {
+  assert.equal(rekeyOf({ bizapp_order_id: null, bizapp_keyin: { rekey_of: '151000001', price: 150 } }), '151000001');
+  assert.equal(rekeyOf({ bizapp_order_id: '', bizapp_keyin: { rekey_of: 151000001 } }), '151000001');
+  assert.equal(rekeyOf({ bizapp_order_id: '151000002', bizapp_keyin: { rekey_of: '151000001' } }), '', 'already keyed again');
+  assert.equal(rekeyOf({ bizapp_order_id: 'LOCK:ab12cd34', bizapp_keyin: { rekey_of: '151000001' } }), '', 'being keyed now');
+  assert.equal(rekeyOf({ bizapp_order_id: null, bizapp_keyin: { price: 150 } }), '');
+  assert.equal(rekeyOf({ bizapp_order_id: null, bizapp_keyin: null }), '');
+  assert.equal(rekeyOf({}), '');
+});
+
+// Susu Ajwa rule B (07/12): a re-key carries "GANTI #<old> (BATAL)" in the NOTA for HQ, so HQ sees the pair.
+test('saveForm: hqNote goes to NOTA (note) for HQ; the AWB note is unchanged', () => {
+  const f = saveForm({ name: 'A B', address: 'X', hpno: '60123456789', products: [D], note: '2susu 4coco', hqNote: 'GANTI #151000001 (BATAL)',
+    price: 150, cod: false, agent: 100, weight: 2000, date: '07/12/2026', token: 'T', rand: '0.5' });
+  assert.equal(f.note, 'GANTI #151000001 (BATAL)');
+  assert.equal(f.noteawb, '2susu 4coco');
+  assert.deepEqual(Object.keys(f), capturedKeys);
+});
+
+// Owner 07/12: Cancel first asks Bizapp directly (the 6-hourly run may not have seen HQ's tracking yet).
+const bzx = (o: Partial<Record<string, string>>) => ({ id: '151000001', customername: 'SITI UJIAN', hpno: '60123456789', transactiondate: '07/12/2026',
+  trackingno: '', productid: D, productid2: '0', productname: 'COMBO D', createdbypenggunaid: 'USERAJWA', noteonawb: '', ...o });
+test('bzOrderState: done-list tracking = tracked (cannot cancel)', () => {
+  assert.deepEqual(bzOrderState(bzx({ trackingno: '632200000001' }), false, '0123456789'), { state: 'tracked', trk: '632200000001' });
+});
+test('bzOrderState: CBS = HQ already cancelled it', () => {
+  assert.deepEqual(bzOrderState(bzx({ trackingno: 'CBS' }), false, '0123456789'), { state: 'cancelled' });
+  assert.deepEqual(bzOrderState(bzx({ trackingno: ' cbs ' }), true, '0123456789'), { state: 'cancelled' });
+});
+test('bzOrderState: still in the pending list with no tracking = pending (can cancel)', () => {
+  assert.deepEqual(bzOrderState(undefined, true, '0123456789'), { state: 'pending' });
+});
+test('bzOrderState: a tracking that is not ours / not J&T is never written and blocks the cancel', () => {
+  const r = bzOrderState(bzx({ trackingno: '632200000001', createdbypenggunaid: 'OTHERAGENT' }), true, '0123456789');
+  assert.equal(r.state, 'other');
+});
+test('bzOrderState: found nowhere = missing', () => {
+  assert.deepEqual(bzOrderState(undefined, false, '0123456789'), { state: 'missing' });
+});
+
+// A COD -> CASH (or CASH -> COD) change after key-in is reported like a mix/price change.
+test('keyChange: payment type change after key-in is a change', () => {
+  const k = { bundle_id: 'b1', price: 150, jenis: 'CODK' };
+  assert.equal(keyChange(k, { bundle_id: 'b1', total_sale: 150, type_payment: 'COD' }), null);
+  assert.equal(keyChange(k, { bundle_id: 'b1', total_sale: 150, type_payment: 'CASH' }), 'b1|150|POS');
+  assert.equal(keyChange(k, { bundle_id: 'b1', total_sale: 200, type_payment: 'COD' }), 'b1|200|CODK');
+  assert.equal(keyChange(k, { bundle_id: 'b2', total_sale: 150, type_payment: 'COD' }), 'b2|150|CODK');
+  // an old snapshot without jenis only compares bundle + price
+  assert.equal(keyChange({ bundle_id: 'b1', price: 150 }, { bundle_id: 'b1', total_sale: 150, type_payment: 'CASH' }), null);
+});
+
+// Which Bizapp order the Cancel button acts on.
+test('cancelTarget: keyed id, or the id in the parcel status, or the old id of a released re-key', () => {
+  assert.equal(cancelTarget({ bizapp_order_id: '151000001', seos: null, bizapp_keyin: null }), '151000001');
+  assert.equal(cancelTarget({ bizapp_order_id: null, seos: 'Dah key in Bizapp #151000002 - tunggu tracking HQ', bizapp_keyin: null }), '151000002');
+  assert.equal(cancelTarget({ bizapp_order_id: null, seos: null, bizapp_keyin: { rekey_of: '151000003' } }), '151000003');
+  assert.equal(cancelTarget({ bizapp_order_id: 'LOCK:ab12', seos: null, bizapp_keyin: null }), '');
+  assert.equal(cancelTarget({ bizapp_order_id: null, seos: 'Pending', bizapp_keyin: null }), '');
+});
+
+// TRACK_UPDATE_ORDER_MULTIPLE_NEW, captured by Susu Ajwa 07/12 (Kemaskini Tempahan save, aborted — nothing saved).
+const capturedUpdateKeys = ['DOMAIN', 'pid', 'orderid', 'name', 'address', 'hpno', 'email', 'linkorderid',
+  ...Array.from({ length: 20 }, (_, i) => `productid${i + 1}`), 'sellingprice', 'actualpaidtostockistprice',
+  ...Array.from({ length: 20 }, (_, i) => `quantity${i + 1}`), 'hargakospos', 'hargakospos_id', 'note', 'noteawb',
+  'extra1', 'extra2', 'extra3', 'extra4', 'jenispenghantaran', 'kempenid', 'fpxkey', 'kiplekey', 'reasonpayless', 'shouldpayingprice',
+  'namaservisterbuka', 'kosservisterbuka', 'tarikhsubmit', 'kosposaddtosellingprice_checkbox', 'filesattachment', 'filesattachmentII',
+  'filesattachmentIII', 'kupon_id', 'totalweight', 'typeofpayment', 'koscodkaddtosellingprice_checkbox', 'codkprice', 'productidbundledtls', 'TOKEN'];
+const details = (o: Record<string, unknown> = {}) => ({
+  id: '151000001', createdby: '2305002', customername: 'SITI UJIAN', address: 'NO 1 JALAN UJIAN, 43000 KAJANG, SELANGOR', hpno: '60123456789',
+  email: '', linkorderid: '', productid: D, ...Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`productid${i + 2}`, ''])),
+  actualsellingprice: '150.00', shouldpayingprice: '91.00', quantity: '1', ...Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`quantity${i + 2}`, '0'])),
+  note: '', noteonawb: '2susu 4coco', extra1: '', extra2: '', extra3: '', extra4: '', jenispenghantaran: 'CODK', fpxkey: '', reasonpayless: '',
+  transactiondate_notime: '06/12/2026', kosposaddtosellingprice_checkbox: '1', kupon_id: '', totalweight: '1900', typeofpayment: '0',
+  koscodkaddtosellingprice_checkbox: '0', codkprice: '0.00', trackingno: '', ...o,
+});
+const NOTE = 'BATAL - JANGAN PROSES. Order dibatalkan di PeningOrder (ON-4, staff Ali). Mohon HQ batalkan order ini.';
+
+test('batalForm: copies every value from the order details and changes ONLY the two notes', () => {
+  const r = batalForm(details(), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T');
+  assert.ok('form' in r);
+  const f = r.form;
+  assert.deepEqual(Object.keys(f), capturedUpdateKeys);
+  assert.deepEqual(UPDATE_KEYS, capturedUpdateKeys);
+  assert.equal(f.orderid, '151000001');
+  assert.equal(f.pid, '2305002');
+  assert.equal(f.name, 'SITI UJIAN');
+  assert.equal(f.hpno, '60123456789');
+  assert.equal(f.productid1, D);
+  assert.equal(f.productid2, '');
+  assert.equal(f.quantity1, '1');
+  assert.equal(f.quantity2, '0');
+  assert.equal(f.sellingprice, '150.00');
+  assert.equal(f.actualpaidtostockistprice, '91.00');
+  assert.equal(f.shouldpayingprice, '91.00');
+  assert.equal(f.jenispenghantaran, 'CODK');
+  assert.equal(f.tarikhsubmit, '06/12/2026'); // the ORDER date, not today
+  assert.equal(f.kosposaddtosellingprice_checkbox, '1');
+  assert.equal(f.totalweight, '1900');
+  assert.equal(f.codkprice, '0.00');
+  assert.equal(f.hargakospos, '');
+  assert.equal(f.hargakospos_id, '0');
+  assert.equal(f.note, NOTE);
+  assert.equal(f.noteawb, 'BATAL - JANGAN PROSES');
+  assert.equal(f.TOKEN, 'T');
+});
+
+test('batalForm: refuses a tracked or already-cancelled order (too late / nothing to do)', () => {
+  assert.ok('error' in batalForm(details({ trackingno: '632200000001' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+  assert.ok('error' in batalForm(details({ trackingno: 'CBS' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+});
+
+test('batalForm: refuses another order, another agent, or details with a missing value (never guess)', () => {
+  assert.ok('error' in batalForm(details({ id: '151000009' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+  assert.ok('error' in batalForm(details({ createdby: '999' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+  const d = details() as Record<string, unknown>;
+  delete d.totalweight;
+  assert.ok('error' in batalForm(d, '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+  assert.ok('error' in batalForm(details({ customername: '' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+  assert.ok('error' in batalForm(details({ productid3: undefined }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
 });

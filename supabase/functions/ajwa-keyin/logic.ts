@@ -11,6 +11,7 @@ export type BzOrder = {
 export type SaveInput = {
   name: string; address: string; hpno: string; products: string[]; note: string; price: number;
   cod: boolean; agent: number; weight: number; date: string; token: string; rand: string;
+  hqNote?: string; // NOTA for HQ (not on the AWB), e.g. "GANTI #<old> (BATAL)" on a re-key
 };
 
 export const PID = '2305002';
@@ -124,7 +125,7 @@ export function saveForm(o: SaveInput): Record<string, string> {
   f.actualpaidtostockistprice = money(o.agent);
   for (let i = 1; i <= 20; i++) f[`quantity${i}`] = o.products[i - 1] ? '1' : '';
   Object.assign(f, {
-    hargakospos: '', hargakospos_id: '', note: '', noteawb: o.note || '', extra1: '', extra2: '', extra3: '', extra4: '',
+    hargakospos: '', hargakospos_id: '', note: o.hqNote || '', noteawb: o.note || '', extra1: '', extra2: '', extra3: '', extra4: '',
     jenispenghantaran: o.cod ? 'CODK' : 'POS', kempenid: '', fpxkey: '', kiplekey: '', reasonpayless: '',
     shouldpayingprice: money(o.agent), namaservisterbuka: '', kosservisterbuka: '', tarikhsubmit: o.date,
     kosposaddtosellingprice_checkbox: o.cod ? '1' : '0', filesattachment: '', filesattachmentII: '', filesattachmentIII: '',
@@ -234,4 +235,94 @@ export function poDupes(phone: string, keyed: PoKeyed[], mine: Pack & { address:
     now.getTime() - new Date(k.at).getTime() <= DUPE_DAYS * 86400000);
   const hold = recent.find((k) => samePack(mine, k.pack)) || recent.find((k) => k.thisRun && norm(k.address) === norm(mine.address)) || null;
   return { hold, repeat: hold ? [] : recent };
+}
+
+// Owner 2026-12-07: clearing an AJWA order's parcel status in Logistic → Pending = key it into Bizapp again as a NEW
+// order, with no duplicate checks (the owner already had HQ cancel the old one). The UI releases the order
+// (bizapp_order_id cleared) and keeps the old Bizapp id in bizapp_keyin.rekey_of (src/lib/parcelStatus.ts).
+export function rekeyOf(r: { bizapp_order_id?: string | null; bizapp_keyin?: { rekey_of?: unknown } | null }): string {
+  if (r.bizapp_order_id) return '';
+  const v = r.bizapp_keyin?.rekey_of;
+  return v === undefined || v === null || v === '' ? '' : String(v);
+}
+
+// ---- Owner 07/12: Cancel button (Logistic > Pending, AJWA, no tracking yet) --------------------------
+// Bizapp state of one order, read fresh: the done-list hit (by id) first, then the pending list.
+// CBS = HQ cancelled it (Susu Ajwa: trackingno "CBS", reason4cancel "BATAL").
+export type BzState = { state: 'tracked'; trk: string } | { state: 'cancelled' } | { state: 'pending' } | { state: 'other'; why: string } | { state: 'missing' };
+export function bzOrderState(done: BzOrder | undefined, inPending: boolean, phone: string): BzState {
+  const t = String(done?.trackingno || '').trim();
+  if (done && /^cbs$/i.test(t)) return { state: 'cancelled' };
+  if (done && t) {
+    const a = a5Track(done, phone);
+    if (a && 'trk' in a) return { state: 'tracked', trk: a.trk };
+    return { state: 'other', why: a && 'flag' in a ? a.flag : `Bizapp #${done.id} dalam senarai selesai` };
+  }
+  if (inPending) return { state: 'pending' };
+  if (done) return { state: 'other', why: `Bizapp #${done.id} dalam senarai selesai tanpa tracking` };
+  return { state: 'missing' };
+}
+
+// The Bizapp order the Cancel button acts on: the keyed id, the id in the parcel status, or the old id of an
+// order released for re-key (bizapp_order_id cleared, bizapp_keyin.rekey_of kept). Never a LOCK claim.
+export function cancelTarget(r: { bizapp_order_id?: string | null; seos?: string | null; bizapp_keyin?: { rekey_of?: unknown } | null }): string {
+  const id = String(r.bizapp_order_id || '');
+  if (/^\d+$/.test(id)) return id;
+  if (id) return '';
+  const m = /Dah key in Bizapp #(\d+)/i.exec(String(r.seos || ''));
+  if (m) return m[1];
+  return rekeyOf(r);
+}
+
+// ---- Cancel = "BATAL - JANGAN PROSES" note on the untracked Bizapp order --------------------------
+// USERAJWA cannot cancel/delete in Bizapp (the buttons fake success); only HQ can. Proven path (Susu Ajwa,
+// 25/10 + 26/11): edit the order's NOTA + NOTA DI AWB via Kemaskini Tempahan, HQ then cancels it (CBS).
+// TRACK_UPDATE_ORDER_MULTIPLE_NEW body, captured 07/12 (78 fields, in order): every value is copied from
+// TRACK_GET_ORDER_DETAILS; only note + noteawb change. [form field, details key | null = constant as captured]
+const UPD: [string, string | null, string?][] = [
+  ['DOMAIN', null, ''], ['pid', null, PID], ['orderid', 'id'], ['name', 'customername'], ['address', 'address'], ['hpno', 'hpno'],
+  ['email', 'email'], ['linkorderid', 'linkorderid'], ['productid1', 'productid'],
+  ...Array.from({ length: 19 }, (_, i) => [`productid${i + 2}`, `productid${i + 2}`] as [string, string]),
+  ['sellingprice', 'actualsellingprice'], ['actualpaidtostockistprice', 'shouldpayingprice'], ['quantity1', 'quantity'],
+  ...Array.from({ length: 19 }, (_, i) => [`quantity${i + 2}`, `quantity${i + 2}`] as [string, string]),
+  ['hargakospos', null, ''], ['hargakospos_id', null, '0'], ['note', null], ['noteawb', null],
+  ['extra1', 'extra1'], ['extra2', 'extra2'], ['extra3', 'extra3'], ['extra4', 'extra4'], ['jenispenghantaran', 'jenispenghantaran'],
+  ['kempenid', null, ''], ['fpxkey', 'fpxkey'], ['kiplekey', null, ''], ['reasonpayless', 'reasonpayless'], ['shouldpayingprice', 'shouldpayingprice'],
+  ['namaservisterbuka', null, ''], ['kosservisterbuka', null, ''], ['tarikhsubmit', 'transactiondate_notime'],
+  ['kosposaddtosellingprice_checkbox', 'kosposaddtosellingprice_checkbox'], ['filesattachment', null, ''], ['filesattachmentII', null, ''],
+  ['filesattachmentIII', null, ''], ['kupon_id', 'kupon_id'], ['totalweight', 'totalweight'], ['typeofpayment', 'typeofpayment'],
+  ['koscodkaddtosellingprice_checkbox', 'koscodkaddtosellingprice_checkbox'], ['codkprice', 'codkprice'], ['productidbundledtls', null, ''], ['TOKEN', null],
+];
+export const UPDATE_KEYS = UPD.map((u) => u[0]);
+const MUST = ['id', 'customername', 'address', 'hpno', 'productid', 'actualsellingprice', 'shouldpayingprice', 'quantity', 'jenispenghantaran', 'transactiondate_notime', 'totalweight'];
+
+export function batalForm(d: Record<string, unknown>, bizId: string, note: string, noteawb: string, token: string): { form: Record<string, string> } | { error: string } {
+  const trk = String(d.trackingno ?? '').trim();
+  if (/^cbs$/i.test(trk)) return { error: `Bizapp #${bizId} sudah dibatalkan HQ (CBS)` };
+  if (trk) return { error: `Bizapp #${bizId} sudah ada tracking ${trk} — terlambat untuk batal` };
+  if (String(d.id ?? '') !== bizId) return { error: `Butiran Bizapp bukan order #${bizId}` };
+  if (String(d.createdby ?? '') !== PID) return { error: `Bizapp #${bizId} bukan order agen kita` };
+  const empty = MUST.filter((k) => !String(d[k] ?? '').trim());
+  if (empty.length) return { error: `Butiran Bizapp #${bizId} tidak lengkap (${empty.join(', ')})` };
+  const form: Record<string, string> = {};
+  for (const [field, key, constant] of UPD) {
+    if (field === 'note') form.note = note;
+    else if (field === 'noteawb') form.noteawb = noteawb;
+    else if (field === 'TOKEN') form.TOKEN = token;
+    else if (key === null) form[field] = constant ?? '';
+    else {
+      const v = d[key];
+      if (v === undefined || v === null) return { error: `Butiran Bizapp #${bizId} tiada medan ${key} — tidak diubah` };
+      form[field] = String(v);
+    }
+  }
+  return { form };
+}
+
+// Bundle, price or payment type changed after the robot keyed it -> the new key (reported once), else null.
+// A snapshot from before jenis was kept compares bundle + price only.
+export function keyChange(k: { bundle_id?: string; price?: unknown; jenis?: string }, r: { bundle_id?: string; total_sale?: unknown; type_payment?: string | null }): string | null {
+  const jenis = String(r.type_payment || '').toUpperCase() !== 'CASH' ? 'CODK' : 'POS';
+  const same = k.bundle_id === r.bundle_id && Number(k.price) === Number(r.total_sale) && (!k.jenis || k.jenis === jenis);
+  return same ? null : `${r.bundle_id}|${Number(r.total_sale)}|${jenis}`;
 }
