@@ -15,9 +15,17 @@
 //   no events            -> skipped, never guessed
 // Only touches rows still 'Shipped'. Never sends WhatsApp.
 //
+// Schedule (owner 07/12: 100% tracking.my, try again a minute later when it refuses; Susu Ajwa's design, logic.ts):
+// pg_cron calls this EVERY MINUTE. Each run reads at most BATCH due parcels (never read / read > 4 h ago, a failed
+// one again after 10 min), one at a time with a 3–6 s gap. A refusal (too_many_requests / HTTP 429) stops the run
+// and sets a cooldown 1→2→4→8→15→30 min (platform_secrets 'jnt_track_state'); a lease there stops overlapping runs.
+// A failed read changes nothing on the order (only jnt_try_at); jnt_ok_at = last successful read, and the 23:20
+// daily report lists parcels not read for > 12 h.
+//
 // Auth: header x-cron-secret = platform_secrets.cron_secret. ?dry=1 computes without writing.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { BATCH, gapMs, isDue, isLimited, nextCooldown } from "./logic.ts";
 
 // Who gets synced: owner + bundle name pattern (skip_courier bundles only).
 const TARGETS = [{ owner: "95f2d1be-6608-4456-a721-9c0b6807bc63", bundleLike: "%ajwa%" }];
@@ -25,11 +33,9 @@ const TARGETS = [{ owner: "95f2d1be-6608-4456-a721-9c0b6807bc63", bundleLike: "%
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const JT_RE = /^\d{12}$/;
 const PROBLEM_RE = /problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return/i;
-const MAX_MS = 120_000;
-// tracking.my rate-limits ({"error":"too_many_requests"}): one parcel at a time, a gap
-// between parcels, a 15 s back-off when limited, then one slow retry pass.
-const GAP_MS = 1500;
-const BACKOFF_MS = 15_000;
+const MAX_MS = 90_000;            // no new parcel after this (edge wall-clock limit)
+const LEASE_MS = 150_000;         // a crashed run's lease frees itself after this
+const STATE_KEY = "jnt_track_state";
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
 const json = (status: number, body: unknown) =>
@@ -137,81 +143,109 @@ serve(async (req) => {
   if (!expected || provided !== expected) return json(401, { error: "unauthorized" });
 
   const out: any[] = [];
-  const counts = { checked: 0, success: 0, return: 0, seos_updated: 0, unchanged: 0, skipped: 0, errors: 0, deferred: 0 };
+  const counts = { checked: 0, success: 0, return: 0, seos_updated: 0, unchanged: 0, skipped: 0, errors: 0 };
+  let leased = false;
 
   try {
+    // 1. tracking.my refused recently: wait out the cooldown.
+    const { data: stRow, error: sErr } = await admin.from("platform_secrets").select("value").eq("key", STATE_KEY).maybeSingle();
+    if (sErr) throw sErr;
+    const state: any = stRow?.value || { step: 0 };
+    if (state.cooldown_until && Date.now() < Date.parse(state.cooldown_until)) return json(200, { dry, cooldown_until: state.cooldown_until });
+
+    // 2. Due parcels, oldest read first.
+    const due: { r: any; owner: string }[] = [];
     for (const t of TARGETS) {
       const { data: bundles, error: bErr } = await admin.from("logistic_bundles").select("id")
         .eq("owner_user_id", t.owner).eq("skip_courier", true).ilike("name", t.bundleLike);
       if (bErr) throw bErr;
       const ids = (bundles || []).map((b: any) => b.id);
       if (!ids.length) continue;
-
       const { data: rows, error: oErr } = await admin.from("customer_purchases")
-        .select("id, id_sale, tracking_number, type_payment, kurier, date_payment, nota_staff, seos")
+        .select("id, id_sale, tracking_number, type_payment, kurier, date_payment, nota_staff, seos, jnt_ok_at, jnt_try_at")
         .eq("owner_user_id", t.owner).eq("delivery_status", "Shipped").in("bundle_id", ids)
-        .not("tracking_number", "is", null).order("date_order", { ascending: true }).limit(1000);
+        .not("tracking_number", "is", null).order("jnt_ok_at", { ascending: true, nullsFirst: true })
+        .order("date_order", { ascending: true }).limit(1000);
       if (oErr) throw oErr;
-      const queue = (rows || []).filter((r: any) => JT_RE.test(String(r.tracking_number || "").trim()));
+      for (const r of rows || []) {
+        if (JT_RE.test(String(r.tracking_number || "").trim()) && isDue(r, Date.now())) due.push({ r, owner: t.owner });
+      }
+    }
+    const queue = due.slice(0, BATCH);
+    if (!queue.length) return json(200, { dry, due: 0 });
 
-      const failed: any[] = [];
-      let limited = false;
-      const work = async (r: any, finalTry: boolean) => {
-        const trk = String(r.tracking_number).trim();
-        let ev: Ev[] | null = null, why = "";
-        try { ev = await fetchEvents(trk); } catch (e) { why = String((e as any)?.message || e); }
-        if (!ev) {
-          if (/too_many_requests/i.test(why)) limited = true;
-          if (!finalTry) { failed.push(r); return; }
-          counts.checked++; counts.errors++; out.push({ sale: r.id_sale, trk, result: "fetch_failed", why }); return;
-        }
-        counts.checked++;
+    // 3. Lease: one run at a time (the cron fires every minute).
+    if (!dry) {
+      const nowIso = new Date().toISOString();
+      const { data: got, error: lErr } = await admin.from("platform_secrets")
+        .update({ value: { ...state, lease_until: new Date(Date.now() + LEASE_MS).toISOString() } })
+        .eq("key", STATE_KEY).or(`value->>lease_until.is.null,value->>lease_until.lt."${nowIso}"`).select("key");
+      if (lErr) throw lErr;
+      if (!got?.length) return json(200, { dry, busy: true, due: due.length });
+      leased = true;
+    }
+
+    // 4. Read each parcel; a refusal stops the run.
+    let limited = false;
+    for (let k = 0; k < queue.length; k++) {
+      if (Date.now() - startedAt > MAX_MS) break;
+      if (k) await sleep(gapMs(Math.random()));
+      const { r, owner } = queue[k];
+      const trk = String(r.tracking_number).trim();
+      const guard = (q: any) => q.eq("id", r.id).eq("owner_user_id", owner).eq("delivery_status", "Shipped");
+      if (!dry) await guard(admin.from("customer_purchases").update({ jnt_try_at: new Date().toISOString() }));
+      let ev: Ev[] | null = null, why = "";
+      for (let attempt = 0; attempt < 2 && !ev; attempt++) {
+        if (attempt) await sleep(2000); // a failed read: fetch the page again once (fresh signed payload)
+        try { ev = await fetchEvents(trk); } catch (e) { why = String((e as any)?.message || e); if (isLimited(why)) break; }
+      }
+      if (!ev) {
+        if (isLimited(why)) { limited = true; out.push({ sale: r.id_sale, trk, result: "limited", why }); break; }
+        counts.errors++; out.push({ sale: r.id_sale, trk, result: "fetch_failed", why }); // order untouched; retried in 10 min
+        continue;
+      }
+      counts.checked++;
+      try {
+        const ok = { jnt_ok_at: new Date().toISOString() };
         const v = classify(ev);
-        const guard = (q: any) => q.eq("id", r.id).eq("owner_user_id", t.owner).eq("delivery_status", "Shipped");
-
-        if (v.kind === "skip") { counts.skipped++; out.push({ sale: r.id_sale, trk, result: "skip", note: v.note }); return; }
-        if (v.kind === "seos") {
-          if ((r.seos || "") === v.seos) { counts.unchanged++; return; }
-          if (!dry) { const { error } = await guard(admin.from("customer_purchases").update({ seos: v.seos })); if (error) throw error; }
+        if (v.kind === "skip" || (v.kind === "seos" && (r.seos || "") === v.seos)) {
+          if (v.kind === "skip") { counts.skipped++; out.push({ sale: r.id_sale, trk, result: "skip", note: v.note }); } else counts.unchanged++;
+          if (!dry) { const { error } = await guard(admin.from("customer_purchases").update(ok)); if (error) throw error; }
+        } else if (v.kind === "seos") {
+          if (!dry) { const { error } = await guard(admin.from("customer_purchases").update({ seos: v.seos, ...ok })); if (error) throw error; }
           counts.seos_updated++; out.push({ sale: r.id_sale, trk, result: "seos", seos: v.seos });
-          return;
-        }
-        if (v.kind === "success") {
+        } else if (v.kind === "success") {
           const isCod = r.type_payment === "COD" || /COD/i.test(r.kurier || "");
-          const patch: Record<string, unknown> = { delivery_status: "Success", seos: "Successful Delivery" };
+          const patch: Record<string, unknown> = { delivery_status: "Success", seos: "Successful Delivery", ...ok };
           if (isCod && !r.date_payment) { patch.date_payment = v.date; patch.cod_remit_manual = true; }
           if (!dry) { const { error } = await guard(admin.from("customer_purchases").update(patch)); if (error) throw error; }
           counts.success++; out.push({ sale: r.id_sale, trk, result: "Success", date: v.date, cod: isCod, note: v.note });
-          return;
+        } else {
+          const nota = `${r.nota_staff || ""} | RTS ${v.date.slice(8, 10)}/${v.date.slice(5, 7)}: ${v.reason}`;
+          const patch = { delivery_status: "Return", date_return: v.date, seos: "Returned to Sender", nota_staff: nota, ...ok };
+          if (!dry) { const { error } = await guard(admin.from("customer_purchases").update(patch)); if (error) throw error; }
+          counts.return++; out.push({ sale: r.id_sale, trk, result: "Return", date: v.date, reason: v.reason });
         }
-        const nota = `${r.nota_staff || ""} | RTS ${v.date.slice(8, 10)}/${v.date.slice(5, 7)}: ${v.reason}`;
-        const patch = { delivery_status: "Return", date_return: v.date, seos: "Returned to Sender", nota_staff: nota };
-        if (!dry) { const { error } = await guard(admin.from("customer_purchases").update(patch)); if (error) throw error; }
-        counts.return++; out.push({ sale: r.id_sale, trk, result: "Return", date: v.date, reason: v.reason });
-      };
-
-      // Sequential and polite to tracking.my; fits the wall-clock budget.
-      const safe = async (r: any, finalTry: boolean) => {
-        try { await work(r, finalTry); } catch (e) { counts.errors++; out.push({ sale: r.id_sale, result: "error", error: String((e as any)?.message || e) }); }
-      };
-      for (let k = 0; k < queue.length; k++) {
-        if (Date.now() - startedAt > MAX_MS) { counts.deferred += queue.length - k; break; }
-        await safe(queue[k], false);
-        if (limited) { limited = false; await sleep(BACKOFF_MS); } else await sleep(GAP_MS);
-      }
-      // One slow retry pass for anything that failed (next run picks up the rest).
-      if (failed.length) await sleep(BACKOFF_MS);
-      for (let k = 0; k < failed.length; k++) {
-        if (Date.now() - startedAt > MAX_MS) { counts.deferred += failed.length - k; break; }
-        await safe(failed[k], true);
-        if (limited) { limited = false; await sleep(BACKOFF_MS); } else await sleep(3000);
-      }
+      } catch (e) { counts.errors++; out.push({ sale: r.id_sale, trk, result: "error", error: String((e as any)?.message || e) }); }
     }
-    const summary = { dry, ms: Date.now() - startedAt, ...counts, changes: out };
-    console.log("jnt-track-sync", JSON.stringify({ dry, ...counts }));
+
+    // 5. Backoff state; the lease is released.
+    let cooldown_until: string | null = null;
+    if (!dry) {
+      const next: any = limited ? nextCooldown(state.step || 0, Date.now()) : { step: 0 };
+      cooldown_until = limited ? next.until : null;
+      const { error: wErr } = await admin.from("platform_secrets")
+        .update({ value: { step: next.step, ...(cooldown_until ? { cooldown_until } : {}), lease_until: null } }).eq("key", STATE_KEY);
+      if (wErr) throw wErr;
+      leased = false;
+    }
+    const summary = { dry, ms: Date.now() - startedAt, due: due.length, ...counts, limited, cooldown_until, changes: out };
+    console.log("jnt-track-sync", JSON.stringify({ dry, due: due.length, ...counts, limited }));
+    if (!dry) await admin.from("ops_automation_log").insert({ job: "jnt-track-sync", dry, summary });
     return json(200, summary);
   } catch (e) {
     console.error("jnt-track-sync error:", e);
+    if (leased) await admin.from("platform_secrets").update({ value: { step: 0, lease_until: null } }).eq("key", STATE_KEY);
     return json(500, { error: String((e as any)?.message || e), ...counts, changes: out });
   }
 });

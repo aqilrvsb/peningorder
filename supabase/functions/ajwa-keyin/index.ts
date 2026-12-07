@@ -20,7 +20,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
@@ -469,7 +469,7 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
     }
     return out;
   };
-  const C = COLS + ",problem_at,updated_at";
+  const C = COLS + ",problem_at,updated_at,jnt_ok_at,jnt_try_at";
   const base = () => admin.from("customer_purchases").select(C).eq("owner_user_id", OWNER).in("bundle_id", bundleIds);
   const shipped = bundleIds.length ? await rowsAll(() => base().eq("delivery_status", "Shipped").order("id_sale")) : [];
   const sinceYmd = new Date(new Date(since).getTime() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -567,7 +567,14 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
       orphans: Array.isArray(ks.orphans) ? ks.orphans : [],
     };
   }
-  const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...(d.k?.call || [])].map((x: any) => x.staff);
+  // jnt-track-sync (every minute, Susu Ajwa 07/12): parcels tracking.my has not read for > 12 h + an active cooldown.
+  const nowMs = Date.now();
+  d.jntStale = shipped.filter((r: any) => jntStale(r, nowMs))
+    .map((r: any) => ({ ...brief(r), trk: String(r.tracking_number).trim(), last: r.jnt_ok_at ? myt(r.jnt_ok_at) : "" }));
+  const { data: jst } = await admin.from("platform_secrets").select("value").eq("key", "jnt_track_state").maybeSingle();
+  const cd = (jst?.value as any)?.cooldown_until;
+  if (cd && Date.parse(cd) > nowMs) d.jntCooldown = myt(cd);
+  const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...d.jntStale, ...(d.k?.call || [])].map((x: any) => x.staff);
   d.names = Object.fromEntries(await staffNames(admin, ids));
   return { report: buildDaily(d), shipped: shipped.map((r: any) => r.id_sale) };
 }

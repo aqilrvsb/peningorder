@@ -53,9 +53,18 @@ export type DailyData = {
     orphans?: string[]; // sheet rows whose tracking has no live (non-cancelled) order
   };
   errors?: RunErr[]; // automation errors since the last daily (no longer WhatsApped per run)
+  // jnt-track-sync (Susu Ajwa 07/12): Shipped AJWA parcels tracking.my has not read for > 12 h, and its cooldown.
+  jntStale?: (Who & { trk: string; last: string })[];
+  jntCooldown?: string;
 };
 
 export type RunErr = { job: string; at: string; msg: string };
+
+// A Shipped J&T parcel tracking.my could not read: last good read > 12 h ago, or tried but never read.
+export function jntStale(r: { tracking_number?: string | null; jnt_ok_at?: string | null; jnt_try_at?: string | null }, nowMs: number): boolean {
+  if (!/^63\d{10}$/.test(String(r.tracking_number || '').trim())) return false;
+  return r.jnt_ok_at ? nowMs - Date.parse(r.jnt_ok_at) > 12 * 36e5 : !!r.jnt_try_at;
+}
 
 // Owner 2026-12-06: per-run error alerts are not sent any more, so the daily report lists them.
 // Same job + same error is one line with a count and the last time it happened.
@@ -86,6 +95,13 @@ export function buildDaily(d: DailyData): string {
 
   const errs = errorLines(d.errors || []);
   if (errs.length) L.push('', `❗ *Ralat automation* (${errs.length})`, ...errs);
+
+  const stale = d.jntStale || [];
+  if (stale.length || d.jntCooldown) {
+    L.push('', `⏳ *J&T (tracking.my) tak dapat disemak >12 jam* (${stale.length})`);
+    for (const x of stale) L.push(`• ${who(x)} — ${x.trk} — ${x.last ? `terakhir berjaya ${x.last}` : 'belum pernah berjaya'}`);
+    if (d.jntCooldown) L.push(`tracking.my menolak permintaan — cuba semula selepas ${d.jntCooldown}`);
+  }
 
   const need = [...d.changed, ...d.locked, ...d.holds].map((x) => `• ${who(x)} — ${x.why}`);
   if (need.length) L.push('', '⚠️ *Perlu tindakan*', ...need);

@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -166,4 +166,31 @@ test('ajwaAlert: only decision items and errors; nothing when there are none', (
   assert.ok(m.includes('❗ *Ralat*\n• Bizapp login gagal'));
   assert.ok(!m.includes('key in Bizapp*'), 'keyed orders are their own message');
   assert.match(ajwaAlert({ ...base, dry: true, errors: ['x'] }, names)!, /UJIAN — tiada order disimpan/);
+});
+
+// Susu Ajwa (07/12, tracking.my every minute): a long tracking.my block must not be silent — the daily lists
+// parcels not read for > 12 h and an active cooldown.
+test('buildDaily: J&T parcels not read for over 12 h and an active tracking.my cooldown are listed', () => {
+  const d = base();
+  d.jntStale = [W('ON-7', { trk: '630000000007', last: '06/12 08:00' }), W('ON-8', { trk: '630000000008', last: '' })] as any;
+  d.jntCooldown = '07/12 23:45';
+  const r = buildDaily(d);
+  assert.match(r, /⏳ \*J&T \(tracking\.my\) tak dapat disemak >12 jam\* \(2\)/);
+  assert.match(r, /• ON-7 NAMA ON-7 \(Ali\) — 630000000007 — terakhir berjaya 06\/12 08:00/);
+  assert.match(r, /• ON-8 NAMA ON-8 \(Ali\) — 630000000008 — belum pernah berjaya/);
+  assert.match(r, /tracking\.my menolak permintaan — cuba semula selepas 07\/12 23:45/);
+});
+
+test('buildDaily: no J&T section when every parcel was read in time', () => {
+  assert.doesNotMatch(buildDaily(base()), /tracking\.my/);
+});
+
+test('jntStale: a 63 tracking not read for over 12 h, or tried but never read; never-tried and fresh are fine', () => {
+  const now = Date.parse('2026-12-07T15:20:00Z');
+  const h = (n: number) => new Date(now - n * 36e5).toISOString();
+  assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: h(13), jnt_try_at: h(0.1) }, now), true);
+  assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: h(11), jnt_try_at: h(0.1) }, now), false);
+  assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: null, jnt_try_at: h(1) }, now), true);
+  assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: null, jnt_try_at: null }, now), false);
+  assert.equal(jntStale({ tracking_number: '', jnt_ok_at: h(20), jnt_try_at: null }, now), false);
 });
