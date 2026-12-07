@@ -10,7 +10,7 @@
 // Reprocess (body.action "reprocess"), valid for three only (owner 07/12): the old Bizapp order has the BATAL note
 // (Cancel pressed), HQ cancelled it (CBS), or the order was returned (Logistic > Return: sent again). The order is
 // released (logic.ts releaseForRekey) and ajwa-keyin?only=<order> keys in a NEW Bizapp order at once — dupe checks
-// skip only the old order, NOTA "GANTI #old (BATAL|RETURN)" — and puts the new id on this order (Shipped).
+// skip only the old order, no re-key NOTA for HQ (owner 07/12) — and puts the new id on this order (Shipped).
 // Auth: the caller's login (must see the order, tenant = AJWA owner), or the cron secret for a read-only check.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";

@@ -17,7 +17,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, rekeyNotes, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, rekeyAwbNote, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
@@ -344,11 +344,11 @@ serve(async (req) => {
         if (!lk?.length) { hold("Order berubah semasa run (pospada/tracking/bundle/harga/telefon/status) — tidak di-key in, run seterusnya semak semula"); continue; }
         mark(""); claimed = true;
 
-        // Susu Ajwa rule B: a re-key tells HQ which old order it replaces (NOTA, not on the AWB); a Return sent
-        // again as CASH also says "GANTI <old trk> - DAH BAYAR" on the AWB (logic.ts rekeyNotes).
-        const notes = rekeyNotes(rk, rkReturn, String(r.bizapp_keyin?.return_trk || ""), cod, note);
-        const form = saveForm({ name, address, hpno: hp, products: plan.products, note: notes.note, price, cod, agent, weight,
-          date: todayDmy(), token: TOKEN, rand: String(Math.random()), hqNote: notes.hqNote });
+        // No re-key NOTA for HQ (owner 07/12); a Return sent again as CASH says "GANTI <old trk> - DAH BAYAR" on
+        // the AWB (logic.ts rekeyAwbNote).
+        const awb = rekeyAwbNote(rkReturn, String(r.bizapp_keyin?.return_trk || ""), cod, note);
+        const form = saveForm({ name, address, hpno: hp, products: plan.products, note: awb, price, cod, agent, weight,
+          date: todayDmy(), token: TOKEN, rand: String(Math.random()) });
         const before = new Set(pend.map((x) => String(x.id)));
         let saveResp: any = null;
         try { saveResp = await bz("TRACK_SAVE_ORDER_MULTIPLE_NEW", form, 45_000); } catch (e) { saveResp = { __error: err(e) }; }
@@ -376,7 +376,7 @@ serve(async (req) => {
         ourNew.add(bizId);
         const mk = poKeyed.find((k) => k.thisRun && k.sale === r.id_sale);
         if (mk) mk.bizId = bizId;
-        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note: notes.note, ...(notes.hqNote ? { hq_note: notes.hqNote } : {}), price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}),
+        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note: awb, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}),
           ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}),
           // A Return sent again: nothing to watch on the old order (rekey_done), the return kept for the record.
           ...(rkReturn ? { rekey_why: "return", return_trk: r.bizapp_keyin.return_trk, return_date: r.bizapp_keyin.return_date, rekey_done: "RETURN" } : {}) };

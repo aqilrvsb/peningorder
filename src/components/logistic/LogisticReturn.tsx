@@ -324,7 +324,7 @@ const LogisticReturn = () => {
   };
 
   // AJWA Reprocess (owner 2026-12-07): send a returned order again — ajwa-cancel keys in a NEW Bizapp order now
-  // (NOTA "GANTI #old (RETURN)") and puts its id on this order (Shipped); the automation takes over the tracking.
+  // and puts its id on this order (Shipped); the automation takes over the tracking.
   const handleAjwaReprocess = async (order: any) => {
     const go = await Swal.fire({
       icon: "question",

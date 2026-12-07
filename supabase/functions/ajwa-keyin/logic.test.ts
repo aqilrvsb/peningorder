@@ -439,11 +439,12 @@ test('rekeyOf: only a released order (no bizapp_order_id) carrying rekey_of is a
   assert.equal(rekeyOf({}), '');
 });
 
-// Susu Ajwa rule B (07/12): a re-key carries "GANTI #<old> (BATAL)" in the NOTA for HQ, so HQ sees the pair.
-test('saveForm: hqNote goes to NOTA (note) for HQ; the AWB note is unchanged', () => {
-  const f = saveForm({ name: 'A B', address: 'X', hpno: '60123456789', products: [D], note: '2susu 4coco', hqNote: 'GANTI #151000001 (BATAL)',
+// Owner 07/12: no re-key note for HQ / logistics ("memeningkan logistik, logistik xnak tahu pon") — the NOTA stays
+// empty on every key-in, a reprocess included; the AWB note goes to noteawb.
+test('saveForm: the NOTA (note) is always empty; the AWB note goes to noteawb', () => {
+  const f = saveForm({ name: 'A B', address: 'X', hpno: '60123456789', products: [D], note: '2susu 4coco',
     price: 150, cod: false, agent: 100, weight: 2000, date: '07/12/2026', token: 'T', rand: '0.5' });
-  assert.equal(f.note, 'GANTI #151000001 (BATAL)');
+  assert.equal(f.note, '');
   assert.equal(f.noteawb, '2susu 4coco');
   assert.deepEqual(Object.keys(f), capturedKeys);
 });
@@ -636,23 +637,17 @@ test('releaseForRekey: a returned order goes back to Pending for the key-in, the
   assert.equal('delivery_status' in releaseForRekey({}, '151000002', 'T', undefined), false);
 });
 
-// Susu Ajwa 07/12: the notes of a re-key. NOTA (HQ only) names the old order; the AWB note (printed for the
-// customer/rider) keeps the mix note — a returned order sent again as CASH adds "GANTI <old trk> - DAH BAYAR".
-import { rekeyNotes, returnReason } from './logic.ts';
-test('rekeyNotes: a normal key-in keeps the AWB note and has no NOTA', () => {
-  assert.deepEqual(rekeyNotes('', false, '', true, '2susu 4coco'), { note: '2susu 4coco', hqNote: '' });
+// The AWB note of a key-in (printed for the customer/rider): the mix note; only a returned order sent again as CASH
+// (paid) adds "GANTI <old trk> - DAH BAYAR" (Susu Ajwa's 22/11 precedent). No NOTA for HQ (owner 07/12).
+import { rekeyAwbNote, returnReason } from './logic.ts';
+test('rekeyAwbNote: a normal key-in, a re-key after Cancel/CBS and a COD Return keep the mix note', () => {
+  assert.equal(rekeyAwbNote(false, '', true, '2susu 4coco'), '2susu 4coco');
+  assert.equal(rekeyAwbNote(false, '', false, '2susu 4coco'), '2susu 4coco');
+  assert.equal(rekeyAwbNote(true, '632200000001', true, '2susu 4coco'), '2susu 4coco');
 });
-test('rekeyNotes: a re-key after Cancel/CBS -> NOTA "GANTI #old (BATAL)"', () => {
-  assert.deepEqual(rekeyNotes('151000001', false, '', true, '2susu 4coco'), { note: '2susu 4coco', hqNote: 'GANTI #151000001 (BATAL)' });
-});
-test('rekeyNotes: a returned order sent again -> NOTA with the old tracking; COD keeps the AWB note', () => {
-  assert.deepEqual(rekeyNotes('151000001', true, '632200000001', true, '2susu 4coco'),
-    { note: '2susu 4coco', hqNote: 'GANTI #151000001 (RETURN 632200000001) - hantar semula' });
-});
-test('rekeyNotes: a returned order sent again as CASH -> AWB note adds "GANTI <old trk> - DAH BAYAR"', () => {
-  assert.deepEqual(rekeyNotes('151000001', true, '632200000001', false, '2susu 4coco'),
-    { note: '2susu 4coco - GANTI 632200000001 - DAH BAYAR', hqNote: 'GANTI #151000001 (RETURN 632200000001) - hantar semula' });
-  assert.equal(rekeyNotes('151000001', true, '632200000001', false, '').note, 'GANTI 632200000001 - DAH BAYAR');
+test('rekeyAwbNote: a Return sent again as CASH adds "GANTI <old trk> - DAH BAYAR"', () => {
+  assert.equal(rekeyAwbNote(true, '632200000001', false, '2susu 4coco'), '2susu 4coco - GANTI 632200000001 - DAH BAYAR');
+  assert.equal(rekeyAwbNote(true, '632200000001', false, ''), 'GANTI 632200000001 - DAH BAYAR');
 });
 test('returnReason: the RTS reason jnt-track-sync wrote in nota_staff', () => {
   assert.equal(returnReason('Nota lain | RTS 03/12: Alamat tidak lengkap'), 'Alamat tidak lengkap');

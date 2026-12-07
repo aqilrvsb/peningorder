@@ -11,7 +11,6 @@ export type BzOrder = {
 export type SaveInput = {
   name: string; address: string; hpno: string; products: string[]; note: string; price: number;
   cod: boolean; agent: number; weight: number; date: string; token: string; rand: string;
-  hqNote?: string; // NOTA for HQ (not on the AWB), e.g. "GANTI #<old> (BATAL)" on a re-key
 };
 
 export const PID = '2305002';
@@ -125,7 +124,7 @@ export function saveForm(o: SaveInput): Record<string, string> {
   f.actualpaidtostockistprice = money(o.agent);
   for (let i = 1; i <= 20; i++) f[`quantity${i}`] = o.products[i - 1] ? '1' : '';
   Object.assign(f, {
-    hargakospos: '', hargakospos_id: '', note: o.hqNote || '', noteawb: o.note || '', extra1: '', extra2: '', extra3: '', extra4: '',
+    hargakospos: '', hargakospos_id: '', note: '', noteawb: o.note || '', extra1: '', extra2: '', extra3: '', extra4: '',
     jenispenghantaran: o.cod ? 'CODK' : 'POS', kempenid: '', fpxkey: '', kiplekey: '', reasonpayless: '',
     shouldpayingprice: money(o.agent), namaservisterbuka: '', kosservisterbuka: '', tarikhsubmit: o.date,
     kosposaddtosellingprice_checkbox: o.cod ? '1' : '0', filesattachment: '', filesattachmentII: '', filesattachmentIII: '',
@@ -374,14 +373,12 @@ export function keyChange(k: { bundle_id?: string; price?: unknown; jenis?: stri
   return same ? null : `${r.bundle_id}|${Number(r.total_sale)}|${jenis}`;
 }
 
-// Notes of a key-in (Susu Ajwa 07/12). note = AWB note (printed, the customer/rider see it); hqNote = NOTA (HQ only).
-// A re-key names the old order in the NOTA; a returned order sent again also names the return tracking, and when it
-// goes as CASH (paid) the AWB note says so too: "GANTI <old trk> - DAH BAYAR" (Susu's 22/11 precedent).
-export function rekeyNotes(rk: string, rkReturn: boolean, retTrk: string, cod: boolean, baseNote: string): { note: string; hqNote: string } {
-  if (!rk) return { note: baseNote, hqNote: '' };
-  if (!rkReturn) return { note: baseNote, hqNote: `GANTI #${rk} (BATAL)` };
-  const hqNote = `GANTI #${rk} (RETURN${retTrk ? ' ' + retTrk : ''}) - hantar semula`;
-  return { note: cod ? baseNote : [baseNote, `GANTI ${retTrk} - DAH BAYAR`].filter(Boolean).join(' - '), hqNote };
+// The AWB note of a key-in (printed, the customer/rider see it): the mix note. A returned order sent again as CASH
+// (paid) adds "GANTI <old trk> - DAH BAYAR" (Susu Ajwa's 22/11 precedent). No re-key NOTA for HQ: the owner (07/12)
+// said it only confuses logistics — a reprocess is keyed in like any order.
+export function rekeyAwbNote(rkReturn: boolean, retTrk: string, cod: boolean, baseNote: string): string {
+  if (!rkReturn || cod) return baseNote;
+  return [baseNote, `GANTI ${retTrk} - DAH BAYAR`].filter(Boolean).join(' - ');
 }
 
 // The return reason jnt-track-sync wrote in nota_staff ("... | RTS 03/12: <reason>"), or ''.
