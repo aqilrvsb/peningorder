@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, stuckWhy, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -193,4 +193,46 @@ test('jntStale: a 63 tracking not read for over 12 h, or tried but never read; n
   assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: null, jnt_try_at: h(1) }, now), true);
   assert.equal(jntStale({ tracking_number: '630000000001', jnt_ok_at: null, jnt_try_at: null }, now), false);
   assert.equal(jntStale({ tracking_number: '', jnt_ok_at: h(20), jnt_try_at: null }, now), false);
+});
+
+// Susu Ajwa 07/12 #4: stuck parcels are for the owner (daily), not the marketer.
+test('stuckWhy: tracking out but no J&T event for 3+ days = HQ has not handed it to J&T', () => {
+  const now = Date.parse('2026-12-07T15:20:00Z');
+  const r = { tracking_number: '630000000001', jnt_ok_at: '2026-12-07T15:00:00Z', jnt_last_ev_at: null, date_processed: '2026-12-04' };
+  assert.match(stuckWhy(r, now, '2026-12-07')!, /tiada event J&T sejak key-in 04\/12 — HQ belum serah ke J&T/);
+  assert.equal(stuckWhy({ ...r, date_processed: '2026-12-05' }, now, '2026-12-07'), null);
+  assert.equal(stuckWhy({ ...r, jnt_ok_at: null }, now, '2026-12-07'), null, 'never read: not known to be stuck');
+});
+
+test('stuckWhy: no new J&T event for more than 5 days = maybe lost, claim from J&T', () => {
+  const now = Date.parse('2026-12-07T15:20:00Z');
+  const r = { tracking_number: '630000000001', jnt_ok_at: '2026-12-07T15:00:00Z', jnt_last_ev_at: '2026-12-02T03:00:00Z', date_processed: '2026-11-30' };
+  assert.match(stuckWhy(r, now, '2026-12-07')!, /tiada event J&T baru sejak 02\/12 \(>5 hari\) — mungkin hilang, tuntut J&T/);
+  assert.equal(stuckWhy({ ...r, jnt_last_ev_at: '2026-12-03T03:00:00Z' }, now, '2026-12-07'), null);
+});
+
+// Susu Ajwa 07/12 #7 + #1: owner decisions go under "Perlu tindakan".
+test('buildDaily: a CASH Return and a Return J&T shows as Delivered are owner actions', () => {
+  const d = base();
+  d.returns = [W('ON-5', { trk: '630000000005', why: 'Penerima enggan', cash: true }), W('ON-6', { trk: '630000000006', why: 'x' })] as any;
+  d.returnDelivered = [W('ON-9', { trk: '630000000009' })] as any;
+  const r = buildDaily(d);
+  const need = r.slice(r.indexOf('⚠️ *Perlu tindakan*'), r.indexOf('━━ *AJWA* ━━'));
+  assert.match(need, /• ON-5 NAMA ON-5 \(Ali\) — CASH Return 630000000005 — pelanggan dah bayar: hantar semula \(Reprocess di Logistic → Return\) atau refund/);
+  assert.doesNotMatch(need, /ON-6/);
+  assert.match(need, /• ON-9 NAMA ON-9 \(Ali\) — Return tapi J&T tunjuk Delivered \(630000000009\) — semak dengan pelanggan; jika diterima, tekan Successful Delivery di Logistic → Return/);
+});
+
+// Susu Ajwa 07/12 #5/#6/#12: Bizapp bulk compare from the latest run.
+test('buildDaily: AWB changed / CBS after tracking is an owner action; orphan USERAJWA parcels are listed', () => {
+  const d = base();
+  d.bzChanged = [W('ON-3', { trk: '630000000003', bizId: '151000003', why: 'Bizapp #151000003 dibatalkan HQ (CBS) selepas tracking 630000000003 ditulis — semak parcel' })] as any;
+  d.orphans = [{ trk: '630000000010', bizId: '151000010', date: '05/12/2026', status: 'On Delivery [KOTA]', po: '' },
+    { trk: '630000000011', bizId: '151000011', date: '04/12/2026', status: '', po: 'ON-11 Cancelled' }];
+  const r = buildDaily(d);
+  const need = r.slice(r.indexOf('⚠️ *Perlu tindakan*'), r.indexOf('━━ *AJWA* ━━'));
+  assert.match(need, /• ON-3 NAMA ON-3 \(Ali\) — Bizapp #151000003 dibatalkan HQ \(CBS\) selepas tracking 630000000003 ditulis/);
+  assert.match(r, /❔ \*Parcel USERAJWA tiada order hidup dalam PeningOrder\* \(2\)/);
+  assert.match(r, /• 630000000010 #151000010 \(05\/12\/2026\) — On Delivery \[KOTA\] — tiada order/);
+  assert.match(r, /• 630000000011 #151000011 \(04\/12\/2026\) — status Bizapp belum ada — order ON-11 Cancelled/);
 });

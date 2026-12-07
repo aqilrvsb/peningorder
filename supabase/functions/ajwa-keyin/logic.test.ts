@@ -665,3 +665,44 @@ test('a5Patch: the Parcel Status no longer says "tunggu tracking" and never trip
   assert.equal(PROBLEM.test(p.seos), false);
   assert.equal(p.date_processed, '2026-12-08');
 });
+
+// ---- Susu Ajwa 07/12 #5 / #6 / #12: Bizapp bulk compare (fake ids / trackings) ----
+import { bzCompare } from './logic.ts';
+const NOW = Date.parse('2026-12-07T15:00:00Z');
+const row = (o: Record<string, string>) => ({ id: '151000001', trackingno: '632200000001', createdbypenggunaid: 'USERAJWA', transactiondate: '05/12/2026 10:00 AM', laststatusjntdelivery: 'On Delivery [KOTA]', ...o });
+const po = (o: Record<string, unknown>) => ({ sale: 'ON-1', nama: 'NAMA', staff: 'S1', status: 'Shipped', trk: '632200000001', bizId: '151000001', returnTrk: '', ...o });
+
+test('bzCompare #5: HQ cancelled (CBS) or changed the AWB after we wrote the tracking -> flag, never rewrite', () => {
+  const cbs = bzCompare([row({ trackingno: 'CBS' })], [po({})], [], NOW);
+  assert.equal(cbs.changed.length, 1);
+  assert.match(cbs.changed[0].why, /Bizapp #151000001 dibatalkan HQ \(CBS\) selepas tracking 632200000001 ditulis/);
+  const other = bzCompare([row({ trackingno: '632200000099' })], [po({})], [], NOW);
+  assert.match(other.changed[0].why, /Bizapp #151000001 kini tracking 632200000099, PO masih 632200000001 — semak \(tidak ditukar automatik\)/);
+  assert.equal(bzCompare([row({})], [po({})], [], NOW).changed.length, 0, 'same tracking: nothing');
+  assert.equal(bzCompare([row({ trackingno: 'CBS' })], [po({ status: 'Success' })], [], NOW).changed.length, 0, 'only orders still moving');
+});
+
+test('bzCompare #6: a USERAJWA parcel with no PeningOrder order is an orphan; ignore list and other agents skipped', () => {
+  const rows = [row({ id: '151000002', trackingno: '632200000002' }), row({ id: '151000003', trackingno: '632200000003', createdbypenggunaid: 'OTHERAGENT' }),
+    row({ id: '151000004', trackingno: '632200000004' })];
+  const r = bzCompare(rows, [po({})], ['632200000004'], NOW);
+  assert.deepEqual(r.orphans.map((o) => o.trk), ['632200000002']);
+  assert.equal(r.orphans[0].status, 'On Delivery [KOTA]');
+});
+
+test('bzCompare #6: the old parcel of a reprocessed Return is not an orphan', () => {
+  const r = bzCompare([row({ id: '151000005', trackingno: '632200000005' })], [po({ status: 'Pending', trk: '', returnTrk: '632200000005' })], [], NOW);
+  assert.equal(r.orphans.length, 0);
+});
+
+test('bzCompare #12: an order cancelled/rejected in PeningOrder that HQ shipped anyway is listed with its order', () => {
+  const r = bzCompare([row({ id: '151000006', trackingno: '632200000006' })], [po({ sale: 'ON-6', status: 'Cancelled', trk: '632200000006' })], [], NOW);
+  assert.equal(r.orphans.length, 1);
+  assert.equal(r.orphans[0].po, 'ON-6 Cancelled');
+});
+
+test('bzCompare: an orphan that reached its final J&T event more than 14 days ago drops off', () => {
+  const old = row({ id: '151000007', trackingno: '632200000007', transactiondate: '10/11/2026 10:00 AM', laststatusjntdelivery: 'Returned [KUALA MUDA]' });
+  assert.equal(bzCompare([old], [], [], NOW).orphans.length, 0);
+  assert.equal(bzCompare([{ ...old, laststatusjntdelivery: 'On Hold [X]' }], [], [], NOW).orphans.length, 1, 'not final: stays listed');
+});

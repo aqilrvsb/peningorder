@@ -391,3 +391,40 @@ export function a5Patch(trk: string, bizId: string, dateProcessed: string | null
     ...(dateProcessed ? {} : { date_processed: today }),
   };
 }
+
+// ---- Susu Ajwa 07/12 #5 / #6 / #12: the Bizapp done list (bulk) against PeningOrder ----------------------
+// #5  an order still moving (Pending/Shipped) whose Bizapp order is now CBS or carries another AWB after we
+//     wrote its tracking -> flagged for the owner, never rewritten automatically;
+// #6  a USERAJWA J&T parcel no PeningOrder order carries (tracking, or the old tracking of a reprocessed
+//     Return) -> orphan (a dupe that went out, an old GANTI parcel);
+// #12 the same when the order carrying it is cancelled/rejected in PeningOrder but HQ shipped it anyway.
+// Listed in the 23:20 report until J&T's final event; a final one older than 14 days drops off.
+export type BzDoneRow = { id: string; trackingno: string; createdbypenggunaid: string; transactiondate: string; laststatusjntdelivery?: string | null };
+export type PoTrk = { sale: string; nama: string; staff: string; status: string; trk: string; bizId: string; returnTrk: string };
+const LIVE = new Set(['Pending', 'Shipped', 'Success', 'Return']);
+const bzDate = (s: string) => { const m = /^(\d\d)\/(\d\d)\/(\d{4})/.exec(String(s || '')); return m ? Date.parse(`${m[3]}-${m[2]}-${m[1]}T00:00:00+08:00`) : NaN; };
+export function bzCompare(rows: BzDoneRow[], orders: PoTrk[], ignore: string[], nowMs: number) {
+  const changed: { sale: string; nama: string; staff: string; trk: string; bizId: string; why: string }[] = [];
+  const orphans: { trk: string; bizId: string; date: string; status: string; po: string }[] = [];
+  const byId = new Map(rows.map((r) => [String(r.id), r]));
+  for (const o of orders) {
+    if (!(o.status === 'Pending' || o.status === 'Shipped') || !o.trk || !o.bizId) continue;
+    const r = byId.get(o.bizId);
+    if (!r) continue;
+    const t = String(r.trackingno || '').trim();
+    const w = { sale: o.sale, nama: o.nama, staff: o.staff, trk: o.trk, bizId: o.bizId };
+    if (/^cbs$/i.test(t)) changed.push({ ...w, why: `Bizapp #${o.bizId} dibatalkan HQ (CBS) selepas tracking ${o.trk} ditulis — semak parcel, jangan key in semula tanpa semak` });
+    else if (/^63\d{10}$/.test(t) && t !== o.trk) changed.push({ ...w, why: `Bizapp #${o.bizId} kini tracking ${t}, PO masih ${o.trk} — semak (tidak ditukar automatik)` });
+  }
+  const skip = new Set(ignore);
+  for (const r of rows) {
+    const t = String(r.trackingno || '').trim();
+    if (r.createdbypenggunaid !== OWN_AGENT || !/^63\d{10}$/.test(t) || skip.has(t)) continue;
+    const hit = orders.find((o) => o.trk === t || o.returnTrk === t);
+    if (hit && LIVE.has(hit.status)) continue;
+    const status = String(r.laststatusjntdelivery || '').trim();
+    if (/^(Delivered|Returned)/i.test(status) && nowMs - bzDate(r.transactiondate) > 14 * 864e5) continue;
+    orphans.push({ trk: t, bizId: String(r.id), date: String(r.transactiondate || '').slice(0, 10), status, po: hit ? `${hit.sale} ${hit.status}` : '' });
+  }
+  return { changed, orphans };
+}

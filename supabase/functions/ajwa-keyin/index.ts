@@ -17,12 +17,15 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, type DailyData } from "./report.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
+// Orphan USERAJWA parcels already known (Susu Ajwa 07/12): ON-00002892's old wrong-COD parcel, Returned 24/11.
+// More can go in platform_secrets ajwa_kaussar_automation.orphan_ignore.
+const ORPHAN_IGNORE = ["632211665230"];
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
 const KEYIN_START_MS = 75_000; // a live save + lookup can take ~60 s: never start one later than this
 const MAX_KEYIN = 20; // per run, safety cap
@@ -83,7 +86,7 @@ serve(async (req) => {
   if (onlyQ && !only) return json(400, { error: "only: bukan id order" });
 
   const out = { run, dry, keyed: [] as any[], held: [] as any[], tracking: [] as any[], changed: [] as any[], locked: [] as any[], flags: [] as any[], pospada: [] as any[], errors: [] as string[],
-    oldBz: [] as any[] }; // Bizapp orders the owner cancelled / replaced (Cancel button, re-key): HQ status
+    oldBz: [] as any[], bzCheck: null as any }; // Bizapp orders the owner cancelled / replaced (Cancel button, re-key): HQ status
   let report = "";
   let bundleIds: string[] = [];
   try {
@@ -194,6 +197,33 @@ serve(async (req) => {
           out.oldBz.push({ ...brief(r), bizId: old, why: st.state === "other" ? `Bizapp lama #${old} (diganti #${now}): ${st.why}` : `Bizapp lama #${old} belum dibatalkan HQ (diganti #${now}) — minta HQ batalkan` });
         }
       } catch (e) { out.errors.push(`Ganti ${r.id_sale}: ${err(e)}`); }
+    }
+
+    // Susu Ajwa 07/12 #5/#6/#12: the Bizapp done list in bulk (one call per J&T prefix of the last 30 days' orders)
+    // against every AJWA order — AWB changed / CBS after the tracking was written, and USERAJWA parcels no live
+    // order carries. Flag only (23:20 report reads the latest run's bzCheck); nothing is written.
+    if (!only && Date.now() - startedAt < MAX_MS - 40_000) {
+      try {
+        const po: any[] = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await admin.from("customer_purchases")
+            .select("id_sale,name_customer,marketer_id_staff,delivery_status,tracking_number,bizapp_order_id,seos,bizapp_keyin,date_order")
+            .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).order("id_sale").range(from, from + 999);
+          if (error) throw error;
+          po.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        const orders = po.map((r) => ({ ...brief(r), status: String(r.delivery_status || ""), trk: String(r.tracking_number || "").trim(),
+          bizId: /^\d+$/.test(r.bizapp_order_id || "") ? r.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(r.seos || "") || [])[1] || ""),
+          returnTrk: String(r.bizapp_keyin?.return_trk || "").trim() }));
+        const since30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+        const prefixes = [...new Set(po.filter((r) => String(r.date_order || "") >= since30 && /^63\d{10}$/.test(String(r.tracking_number || "").trim()))
+          .map((r) => String(r.tracking_number).trim().slice(0, 4)))];
+        const rows: any[] = [];
+        for (const p of prefixes.length ? prefixes : ["6322"]) rows.push(...await doneBy(p));
+        const ignore = [...ORPHAN_IGNORE, ...(Array.isArray(conf.orphan_ignore) ? conf.orphan_ignore.map(String) : [])];
+        out.bzCheck = { ...bzCompare(rows, orders, ignore, Date.now()), rows: rows.length, prefixes };
+      } catch (e) { out.errors.push(`Semak Bizapp pukal: ${err(e)}`); }
     }
 
     // Mix/price/payment changed after the robot keyed it (top of the report) — reported once per change.
@@ -469,7 +499,7 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
     }
     return out;
   };
-  const C = COLS + ",problem_at,updated_at,jnt_ok_at,jnt_try_at";
+  const C = COLS + ",problem_at,updated_at,jnt_ok_at,jnt_try_at,jnt_last_ev_at,jnt_final";
   const base = () => admin.from("customer_purchases").select(C).eq("owner_user_id", OWNER).in("bundle_id", bundleIds);
   const shipped = bundleIds.length ? await rowsAll(() => base().eq("delivery_status", "Shipped").order("id_sale")) : [];
   const sinceYmd = new Date(new Date(since).getTime() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -497,6 +527,8 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
       else d.transit.push(w);
       continue;
     }
+    const stuck = stuckWhy(r, Date.now(), today); // Susu Ajwa #4: read fine, but J&T has not moved it
+    if (stuck) { d.hq.push({ ...w, why: stuck }); continue; }
     const s = ajwaSeos(r.seos);
     if (s.kind === "call") d.call.push({ ...w, fails: s.fails, today: s.today, text: s.text });
     else if (s.kind === "hq") d.hq.push({ ...w, why: s.text });
@@ -504,7 +536,8 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   }
   for (const r of ended) {
     if (r.delivery_status === "Success") d.success.push({ ...brief(r), trk: String(r.tracking_number || "").trim() });
-    else d.returns.push({ ...brief(r), trk: String(r.tracking_number || "").trim(), why: rtsWhy(r.nota_staff) });
+    else d.returns.push({ ...brief(r), trk: String(r.tracking_number || "").trim(), why: rtsWhy(r.nota_staff),
+      cash: !(r.type_payment === "COD" || /COD/i.test(r.kurier || "")) });
   }
   for (const r of keyedRows) {
     const k = r.bizapp_keyin || {};
@@ -536,6 +569,8 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   const { data: aLast } = await admin.from("ops_automation_log").select("summary").eq("job", "ajwa-keyin").eq("dry", false)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   d.holds = aLast?.summary?.held || [];
+  d.bzChanged = aLast?.summary?.bzCheck?.changed || [];
+  d.orphans = aLast?.summary?.bzCheck?.orphans || [];
   d.locked = aLast?.summary?.locked || [];
   // Cancelled / replaced Bizapp orders: one-time events (HQ cancelled, old order shipped anyway) from every run
   // since the last daily; "still waiting for HQ" only from the latest run (it may have been cancelled since).
@@ -569,12 +604,15 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   }
   // jnt-track-sync (every minute, Susu Ajwa 07/12): parcels tracking.my has not read for > 12 h + an active cooldown.
   const nowMs = Date.now();
+  // Susu Ajwa #1: a Return J&T later showed as Delivered — every day until someone decides.
+  d.returnDelivered = bundleIds.length ? (await rowsAll(() => base().eq("delivery_status", "Return").eq("jnt_final", "Delivered").order("id_sale")))
+    .map((r: any) => ({ ...brief(r), trk: String(r.tracking_number || "").trim() })) : [];
   d.jntStale = shipped.filter((r: any) => jntStale(r, nowMs))
     .map((r: any) => ({ ...brief(r), trk: String(r.tracking_number).trim(), last: r.jnt_ok_at ? myt(r.jnt_ok_at) : "" }));
   const { data: jst } = await admin.from("platform_secrets").select("value").eq("key", "jnt_track_state").maybeSingle();
   const cd = (jst?.value as any)?.cooldown_until;
   if (cd && Date.parse(cd) > nowMs) d.jntCooldown = myt(cd);
-  const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...d.jntStale, ...(d.k?.call || [])].map((x: any) => x.staff);
+  const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...d.jntStale, ...(d.returnDelivered || []), ...(d.bzChanged || []), ...(d.k?.call || [])].map((x: any) => x.staff);
   d.names = Object.fromEntries(await staffNames(admin, ids));
   return { report: buildDaily(d), shipped: shipped.map((r: any) => r.id_sale) };
 }

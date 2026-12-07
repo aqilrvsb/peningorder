@@ -41,7 +41,11 @@ export type DailyData = {
   keyed: (Who & { bizId: string; mix: string; combo: string; note: string; jenis: string; price: number; trk: string })[];
   tracking: (Who & { trk: string; bizId: string })[];
   success: (Who & { trk: string })[];
-  returns: (Who & { trk: string; why: string })[];
+  returns: (Who & { trk: string; why: string; cash?: boolean })[];
+  returnDelivered?: (Who & { trk: string })[]; // Return, but J&T later showed Delivered (jnt-track-sync jnt_final)
+  // Latest run's Bizapp bulk compare (logic.ts bzCompare): AWB changed / CBS after tracking, orphan parcels.
+  bzChanged?: (Who & { trk: string; bizId: string; why: string })[];
+  orphans?: { trk: string; bizId: string; date: string; status: string; po: string }[];
   transit: (Who & { trk: string; bizId: string })[];
   hq: (Who & { trk: string; bizId: string; why: string })[];
   pospada: { sale: string; nama: string; date: string; overdue: boolean; isNew: boolean }[];
@@ -64,6 +68,22 @@ export type RunErr = { job: string; at: string; msg: string };
 export function jntStale(r: { tracking_number?: string | null; jnt_ok_at?: string | null; jnt_try_at?: string | null }, nowMs: number): boolean {
   if (!/^63\d{10}$/.test(String(r.tracking_number || '').trim())) return false;
   return r.jnt_ok_at ? nowMs - Date.parse(r.jnt_ok_at) > 12 * 36e5 : !!r.jnt_try_at;
+}
+
+// Susu Ajwa 07/12 #4 (owner report only): a Shipped J&T parcel tracking.my read fine but that does not move.
+// No event at all 3+ days after key-in = HQ has not handed it to J&T; no new event for > 5 days = maybe lost.
+export function stuckWhy(r: { tracking_number?: string | null; jnt_ok_at?: string | null; jnt_last_ev_at?: string | null; date_processed?: string | null },
+  nowMs: number, today: string): string | null {
+  if (!/^63\d{10}$/.test(String(r.tracking_number || '').trim()) || !r.jnt_ok_at) return null;
+  const dm = (ymd: string) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
+  if (!r.jnt_last_ev_at) {
+    const dp = String(r.date_processed || '').slice(0, 10);
+    const days = dp ? (Date.parse(today) - Date.parse(dp)) / 864e5 : 0;
+    return days >= 3 ? `tiada event J&T sejak key-in ${dm(dp)} — HQ belum serah ke J&T` : null;
+  }
+  if (nowMs - Date.parse(r.jnt_last_ev_at) <= 5 * 864e5) return null;
+  const last = new Date(Date.parse(r.jnt_last_ev_at) + 8 * 36e5).toISOString().slice(0, 10);
+  return `tiada event J&T baru sejak ${dm(last)} (>5 hari) — mungkin hilang, tuntut J&T`;
 }
 
 // Owner 2026-12-06: per-run error alerts are not sent any more, so the daily report lists them.
@@ -104,6 +124,11 @@ export function buildDaily(d: DailyData): string {
   }
 
   const need = [...d.changed, ...d.locked, ...d.holds].map((x) => `• ${who(x)} — ${x.why}`);
+  // Susu Ajwa 07/12 #7: a CASH customer already paid — send again or refund (owner, not just a call list).
+  for (const x of d.returns.filter((r) => r.cash)) need.push(`• ${who(x)} — CASH Return ${x.trk} — pelanggan dah bayar: hantar semula (Reprocess di Logistic → Return) atau refund`);
+  // Susu Ajwa 07/12 #1: never changed automatically; listed every day until someone decides.
+  for (const x of d.bzChanged || []) need.push(`• ${who(x)} — ${x.why}`);
+  for (const x of d.returnDelivered || []) need.push(`• ${who(x)} — Return tapi J&T tunjuk Delivered (${x.trk}) — semak dengan pelanggan; jika diterima, tekan Successful Delivery di Logistic → Return`);
   if (need.length) L.push('', '⚠️ *Perlu tindakan*', ...need);
 
   L.push('', '━━ *AJWA* ━━');
@@ -123,6 +148,11 @@ export function buildDaily(d: DailyData): string {
   if (d.returns.length) L.push('', `↩️ *Return* (${d.returns.length})`, ...d.returns.map((x) => `• ${who(x)} ${x.trk} — ${x.why}`));
   if (d.transit.length) L.push('', `🛻 *Dalam perjalanan* (${d.transit.length})`, ...d.transit.map((x) => `• ${who(x)} ${where(x)}`));
   if (d.hq.length) L.push('', `🏭 *Isu HQ / J&T* (${d.hq.length})`, ...d.hq.map((x) => `• ${who(x)} ${where(x)} — ${x.why}`));
+  const orph = d.orphans || [];
+  if (orph.length) {
+    L.push('', `❔ *Parcel USERAJWA tiada order hidup dalam PeningOrder* (${orph.length})`);
+    for (const o of orph) L.push(`• ${o.trk} #${o.bizId} (${o.date}) — ${o.status || 'status Bizapp belum ada'} — ${o.po ? `order ${o.po}` : 'tiada order'}`);
+  }
   if (d.pospada.length) {
     L.push('', `📅 *Pospada* (${d.pospada.length})`);
     for (const p of d.pospada) L.push(`• ${p.sale} ${p.nama} — ${dm(p.date)} — ${p.overdue ? 'LEWAT, tekan Process' : p.isNew ? 'baru' : 'sampai tarikh hari ini, tekan Process'}`);
