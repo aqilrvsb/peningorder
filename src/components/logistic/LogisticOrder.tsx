@@ -600,8 +600,8 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
   // AJWA buttons (owner 2026-12-07), both in the ajwa-cancel edge function, which first asks Bizapp for a tracking
   // (the automation only checks every 6 hours): tracked -> tracking written, the button refuses.
   //   Cancel    -> "BATAL - JANGAN PROSES" note on the Bizapp order for HQ to cancel; the order stays Pending.
-  //   Reprocess -> the old order HQ-cancelled or BATAL-noted, then a NEW Bizapp order is keyed in now and its id
-  //                put on this order (Shipped); the automation takes over (tracking).
+  //   Reprocess -> valid when the old order has the BATAL note (Cancel pressed) or HQ cancelled it (CBS): a NEW
+  //                Bizapp order is keyed in now and its id put on this order (Shipped); the automation takes over.
   const [ajwaBusy, setAjwaBusy] = useState<{ id: string; action: "cancel" | "reprocess" } | null>(null);
   const handleAjwaAction = async (order: any, action: "cancel" | "reprocess") => {
     const bizId = ajwaCancelTarget(order);
@@ -620,9 +620,10 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
     } : {
       icon: "question",
       title: "Reprocess order ini?",
-      html: `${who}<br><br>Key in order <b>BARU</b> ke Bizapp sekarang (ganti #${bizId}), tanpa semakan dobel.<br><br>Sistem semak Bizapp #${bizId} dulu:<br>` +
-        `• Jika <b>sudah ada tracking</b> → tracking dikemas kini, <b>tidak boleh</b> reprocess.<br>` +
-        `• Jika <b>belum diproses HQ</b> → nota <b>"BATAL - JANGAN PROSES"</b> ditulis di #${bizId} dulu.<br><br>` +
+      html: `${who}<br><br>Key in order <b>BARU</b> ke Bizapp sekarang (ganti #${bizId}).<br><br>Sah jika order Bizapp #${bizId}:<br>` +
+        `• sudah ada nota <b>"BATAL - JANGAN PROSES"</b> (tekan Cancel dulu), atau<br>` +
+        `• sudah <b>dibatalkan HQ</b>.<br>` +
+        `Jika #${bizId} sudah ada tracking → tracking dikemas kini, <b>tidak boleh</b> reprocess.<br><br>` +
         `Pastikan bundle / harga / COD-CASH sudah betul (Edit) sebelum teruskan.`,
       showCancelButton: true,
       confirmButtonText: "Ya, reprocess",

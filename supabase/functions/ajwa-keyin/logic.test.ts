@@ -558,9 +558,15 @@ test('reprocessStep: old order shipped -> stop (tracking written, no reprocess)'
 test('reprocessStep: HQ already cancelled the old order -> key in the new one', () => {
   assert.deepEqual(reprocessStep({ state: 'cancelled' }, false), { go: 'key' });
 });
-test('reprocessStep: old order still pending -> BATAL note on it first, unless already noted', () => {
-  assert.deepEqual(reprocessStep({ state: 'pending' }, false), { go: 'note' });
+// Owner 07/12: Reprocess is valid for three only — BATAL note written (Cancel pressed), HQ cancelled (CBS), Return.
+test('reprocessStep: old order still active in Bizapp -> press Cancel first; with the BATAL note -> key in', () => {
+  const m = reprocessStep({ state: 'pending' }, false);
+  assert.ok('stop' in m && /tekan Cancel dulu/.test(m.stop));
   assert.deepEqual(reprocessStep({ state: 'pending' }, true), { go: 'key' });
+});
+test('reprocessStep: a returned order is keyed again whatever its old Bizapp order shows', () => {
+  assert.deepEqual(reprocessStep({ state: 'tracked', trk: '632200000001' }, false, true), { go: 'key' });
+  assert.deepEqual(reprocessStep({ state: 'missing' }, false, true), { go: 'key' });
 });
 test('reprocessStep: unclear old order -> stop with the reason', () => {
   assert.deepEqual(reprocessStep({ state: 'other', why: 'bukan format J&T' }, false), { stop: 'bukan format J&T' });
@@ -618,4 +624,14 @@ test('oldShipped: the old Bizapp order in the done list with a real tracking (no
   assert.equal(oldShipped(list, '43'), '');
   assert.equal(oldShipped(list, '44'), '');
   assert.equal(oldShipped(list, ''), '');
+});
+
+test('releaseForRekey: a returned order goes back to Pending for the key-in, the return kept in bizapp_keyin', () => {
+  const p = releaseForRekey({ price: 150 }, '151000001', 'T', undefined, { trk: '632200000001', date: '2026-12-05' });
+  assert.deepEqual(p, {
+    bizapp_order_id: null, tracking_number: '', seos: 'REPROCESS — key in semula (ganti #151000001)',
+    delivery_status: 'Pending', date_return: null,
+    bizapp_keyin: { price: 150, rekey_of: '151000001', rekey_at: 'T', rekey_why: 'return', return_trk: '632200000001', return_date: '2026-12-05' },
+  });
+  assert.equal('delivery_status' in releaseForRekey({}, '151000002', 'T', undefined), false);
 });

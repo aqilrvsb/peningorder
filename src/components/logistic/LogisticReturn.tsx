@@ -36,6 +36,8 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import Swal from "sweetalert2";
+import { ajwaReturnReprocess } from "@/lib/ajwaActions";
 import { toast } from "sonner";
 import { courierWaybillUrls, openMergedWaybills } from "@/lib/courierWaybills";
 import { ReceiptViewer } from "@/components/ReceiptViewer";
@@ -114,6 +116,7 @@ const LogisticReturn = () => {
 
   // Success delivery states
   const [successOrderId, setSuccessOrderId] = useState<string | null>(null);
+  const [reprocessingId, setReprocessingId] = useState<string | null>(null);
   const [successDate, setSuccessDate] = useState(today);
 
   // Fetch all profiles for marketer name and whatsapp lookup
@@ -317,6 +320,37 @@ const LogisticReturn = () => {
       toast.error(error.message || "Failed to generate waybills");
     } finally {
       setIsPrinting(false);
+    }
+  };
+
+  // AJWA Reprocess (owner 2026-12-07): send a returned order again — ajwa-cancel keys in a NEW Bizapp order now
+  // (NOTA "GANTI #old (RETURN)") and puts its id on this order (Shipped); the automation takes over the tracking.
+  const handleAjwaReprocess = async (order: any) => {
+    const go = await Swal.fire({
+      icon: "question",
+      title: "Reprocess order Return ini?",
+      html: `${order.id_sale || ""} ${order.name_customer || ""}<br><br>Hantar semula: key in order <b>BARU</b> ke Bizapp sekarang ` +
+        `(ganti order lama, tracking return ${order.tracking_number || "-"}).<br>Order jadi Shipped; tracking baru masuk bila HQ proses.<br><br>` +
+        `Pastikan alamat / bundle / harga / COD-CASH sudah betul sebelum teruskan.`,
+      showCancelButton: true,
+      confirmButtonText: "Ya, reprocess",
+      cancelButtonText: "Tidak",
+      confirmButtonColor: "#2563eb",
+    });
+    if (!go.isConfirmed) return;
+    setReprocessingId(order.id);
+    Swal.fire({ title: "Sedang key in order baru…", text: "Boleh ambil masa 1–2 minit. Jangan tutup halaman.", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    try {
+      const { data, error } = await supabase.functions.invoke("ajwa-cancel", { body: { purchaseId: order.id, action: "reprocess" } });
+      if (error) throw error;
+      await Swal.fire({ icon: data?.ok ? "success" : "error", title: data?.ok ? "Reprocess" : "Reprocess gagal", text: data?.message || "Tiada respons" });
+    } catch (e: any) {
+      Swal.close();
+      toast.error(e?.message || "Reprocess gagal");
+    } finally {
+      setReprocessingId(null);
+      queryClient.invalidateQueries({ queryKey: ["logistic-return"] });
+      queryClient.invalidateQueries({ queryKey: ["logistic-order"] });
     }
   };
 
@@ -729,6 +763,19 @@ const LogisticReturn = () => {
                               >
                                 <CheckCircle className="w-3.5 h-3.5 mr-1" />
                                 Success
+                              </Button>
+                            )}
+                            {!isMarketer && successOrderId !== order.id && ajwaReturnReprocess(order) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleAjwaReprocess(order)}
+                                disabled={reprocessingId === order.id}
+                                className="ml-1 mt-1 h-7 gap-1 border-blue-300 px-2 text-xs text-blue-600 hover:bg-blue-50 dark:border-blue-500/40 dark:hover:bg-blue-500/10"
+                                title="Hantar semula: key in order Bizapp BARU sekarang"
+                              >
+                                {reprocessingId === order.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3" />}
+                                Reprocess
                               </Button>
                             )}
                           </td>

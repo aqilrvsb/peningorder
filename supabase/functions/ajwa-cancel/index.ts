@@ -7,9 +7,10 @@
 //   pending   -> write "BATAL - JANGAN PROSES" in the order's NOTA + NOTA DI AWB (the only cancel USERAJWA has;
 //                HQ does the real cancel, Susu Ajwa 25/10 + 26/11), verify by a fresh read, WhatsApp the owner.
 // Cancel: the PeningOrder order stays Pending on the old Bizapp id (cancel it in PeningOrder as usual).
-// Reprocess (body.action "reprocess"): once the old Bizapp order is HQ-cancelled or BATAL-noted, the order is
-// released (logic.ts releaseForRekey) and ajwa-keyin?only=<order> keys in a NEW Bizapp order at once — no dupe
-// checks, NOTA "GANTI #old (BATAL)" — and puts the new id on this order (Shipped); the automation takes over.
+// Reprocess (body.action "reprocess"), valid for three only (owner 07/12): the old Bizapp order has the BATAL note
+// (Cancel pressed), HQ cancelled it (CBS), or the order was returned (Logistic > Return: sent again). The order is
+// released (logic.ts releaseForRekey) and ajwa-keyin?only=<order> keys in a NEW Bizapp order at once — dupe checks
+// skip only the old order, NOTA "GANTI #old (BATAL|RETURN)" — and puts the new id on this order (Shipped).
 // Auth: the caller's login (must see the order, tenant = AJWA owner), or the cron secret for a read-only check.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -19,7 +20,7 @@ import { batalForm, bzOrderState, cancelTarget, rekeyOf, releaseForRekey, reproc
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const BATAL_AWB = "BATAL - JANGAN PROSES";
 const COLS = "id,id_sale,name_customer,phone_customer,marketer_id_staff,bundle_id,delivery_status,tracking_number,date_processed," +
-  "seos,bizapp_order_id,bizapp_keyin,pospada_date";
+  "seos,bizapp_order_id,bizapp_keyin,pospada_date,date_return";
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret" };
 const reply = (body: Record<string, unknown>) => new Response(JSON.stringify(body), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
 const err = (e: unknown) => String((e as any)?.message || e);
@@ -85,13 +86,17 @@ serve(async (req) => {
     if (!r) return reply({ ok: false, message: "Order tidak dijumpai." });
     const { data: bun } = await admin.from("logistic_bundles").select("name").eq("id", r.bundle_id).maybeSingle();
     if (!/ajwa/i.test(String(bun?.name || ""))) return reply({ ok: false, message: "Butang ini hanya untuk order AJWA." });
-    // The cron-secret probe is read-only (dry), so it may also check a Shipped untracked order end to end.
-    if (r.delivery_status !== "Pending" && !(cron && r.delivery_status === "Shipped")) return reply({ ok: false, message: `Hanya order Pending boleh di-${verb}.` });
-    if (String(r.tracking_number || "").trim()) return reply({ ok: false, message: `Order ini sudah ada tracking ${r.tracking_number} — tidak boleh ${verb}.` });
+    // Reprocess also takes a returned order (sent again). The cron-secret probe is read-only (dry), so it may also
+    // check a Shipped untracked order end to end.
+    const isReturnNow = RP && r.delivery_status === "Return";
+    if (r.delivery_status !== "Pending" && !isReturnNow && !(cron && r.delivery_status === "Shipped")) {
+      return reply({ ok: false, message: RP ? "Reprocess hanya untuk order Pending (ada nota BATAL / dibatalkan HQ) atau order Return." : "Hanya order Pending boleh di-cancel." });
+    }
+    if (!isReturnNow && String(r.tracking_number || "").trim()) return reply({ ok: false, message: `Order ini sudah ada tracking ${r.tracking_number} — tidak boleh ${verb}.` });
     if (String(r.bizapp_order_id || "").startsWith("LOCK:")) return reply({ ok: false, message: "Order ini sedang di-key in Bizapp oleh automation. Cuba lagi selepas 5 minit." });
     if (RP && r.pospada_date) return reply({ ok: false, message: "Order pospada — tekan Process dulu." });
-    const bizId = cancelTarget(r);
-    if (!bizId) {
+    let bizId = cancelTarget(r);
+    if (!bizId && !isReturnNow) {
       return reply({ ok: false, message: RP ? "Order ini belum pernah di-key in Bizapp — automation akan key in seperti biasa pada run seterusnya."
         : "Order ini belum di-key in Bizapp — tiada order Bizapp untuk dibatalkan." });
     }
@@ -99,7 +104,9 @@ serve(async (req) => {
     // Released by an earlier Reprocess whose key-in did not happen yet (held / failed): the old id is only in rekey_of.
     // Cancel (or a shipped old order) puts the order back on the old id, so it is not keyed in again.
     const released = !!rekeyOf(r);
-    const { rekey_of: _o, rekey_at: _a, ...kBase } = k;
+    const relReturn = released && k.rekey_why === "return"; // a returned order released by Reprocess, not keyed yet
+    const isReturn = isReturnNow || (RP && relReturn);
+    const { rekey_of: _o, rekey_at: _a, rekey_why: _w, return_trk: _t, return_date: _d, ...kBase } = k;
     // Every write re-checks the Bizapp id read above: never overwrite a key-in that claimed the order meanwhile.
     const sameBiz = (q: any) => (r.bizapp_order_id ? q.eq("bizapp_order_id", r.bizapp_order_id) : q.is("bizapp_order_id", null));
     const write = async (patch: Record<string, unknown>, extra: (q: any) => any = (q) => q) => {
@@ -110,17 +117,34 @@ serve(async (req) => {
     const staff = r.marketer_id_staff || "-";
     const nama = String(r.name_customer || "").trim();
 
+    if (!RP && relReturn) {
+      // Cancel on a returned order whose Reprocess did not key in yet: undo it — the order is a Return again.
+      if (!dry && !await write({ delivery_status: "Return", tracking_number: String(k.return_trk || ""), date_return: k.return_date || null,
+        bizapp_order_id: bizId, bizapp_keyin: kBase, seos: "Reprocess dibatalkan — kekal Return" }, (q) => q.eq("delivery_status", "Pending"))) {
+        return reply({ ok: false, message: CHANGED });
+      }
+      await log({ sale: r.id_sale, bizId, state: "return-undo", ok: true });
+      return reply({ ok: true, dry, message: `Reprocess dibatalkan — order kembali ke Return (tracking ${k.return_trk || "-"}).` });
+    }
+
     const { data: secs } = await admin.from("platform_secrets").select("key,value").in("key", ["bizapp_ajwa", "ajwa_kaussar_automation"]);
     const cfg: any = Object.fromEntries((secs || []).map((x: any) => [x.key, x.value]));
     const notify = String(cfg.ajwa_kaussar_automation?.notify_phone || "");
     const s = await bzLogin(cfg.bizapp_ajwa || {});
+    if (!bizId) {
+      // A returned order keyed by hand has no Bizapp id here: find its Bizapp order by the return tracking.
+      const trk = String(r.tracking_number || "").trim();
+      const h = trk ? (await s.doneBy(trk)).find((x) => String(x.trackingno || "").trim() === trk) : undefined;
+      bizId = h ? String(h.id) : "";
+      if (!bizId) return reply({ ok: false, message: `Order Bizapp untuk tracking ${trk || "-"} tidak dijumpai — semak Bizapp.` });
+    }
     const hit = (await s.doneBy(bizId)).find((x) => String(x.id) === bizId);
     const inPending = hit ? false : (await s.pendingList()).some((x) => String(x.id) === bizId);
     const st = bzOrderState(hit, inPending, r.phone_customer);
     const now = new Date().toISOString();
     const noted = k.cancel?.biz === bizId && !!k.cancel?.note;
 
-    if (st.state === "tracked") {
+    if (st.state === "tracked" && !isReturn) {
       if (!dry) {
         const patch: Record<string, unknown> = { tracking_number: st.trk, delivery_status: "Shipped", bizapp_order_id: bizId };
         if (!r.date_processed) patch.date_processed = todayYmd();
@@ -177,40 +201,27 @@ serve(async (req) => {
     }
 
     // ---- Reprocess ----------------------------------------------------------------------------------------------
-    const step = reprocessStep(st, noted);
+    const step = reprocessStep(st, noted, isReturn);
     if ("stop" in step) {
       await log({ sale: r.id_sale, bizId, state: st.state, ok: false, why: step.stop });
       return reply({ ok: false, dry, message: step.stop });
     }
     let cancel: any = k.cancel?.biz === bizId ? k.cancel : undefined;
     if (st.state === "cancelled") cancel = { ...(cancel || { biz: bizId, at: now, by }), done_at: now };
-    let batalNow = false;
-    if (step.go === "note") {
-      const note = `BATAL - JANGAN PROSES. Order diganti dengan order baru di PeningOrder (${r.id_sale}, staff ${staff}). Mohon HQ batalkan order ini.`;
-      const b = await writeBatal(s, bizId, note, dry);
-      if (!b.ok) {
-        if (b.written) await sendWa(admin, notify, `⚠️ AJWA Reprocess ${r.id_sale} (${staff}): ${b.why}. Order baru TIDAK di-key in. Mohon minta HQ batalkan #${bizId} secara manual.`);
-        await log({ sale: r.id_sale, bizId, state: "pending", ok: false, why: b.why });
-        return reply({ ok: false, dry, message: `${b.why}. Order baru TIDAK di-key in.` });
-      }
-      cancel = { biz: bizId, at: now, by, note: true };
-      batalNow = !dry;
-    }
     if (dry) {
-      return reply({ ok: true, dry: true, state: st.state, message: `Boleh reprocess: Bizapp lama #${bizId} ` +
-        (st.state === "cancelled" ? "sudah dibatalkan HQ" : noted ? "sudah ada nota BATAL" : "belum ada tracking — nota BATAL akan ditulis dulu") +
-        ", kemudian order baru di-key in (ujian — tiada apa ditulis)." });
+      return reply({ ok: true, dry: true, state: st.state, message: "Boleh reprocess: " +
+        (isReturn ? `order Return (Bizapp lama #${bizId})` : `Bizapp lama #${bizId} ${st.state === "cancelled" ? "sudah dibatalkan HQ" : "ada nota BATAL"}`) +
+        " — order baru akan di-key in (ujian — tiada apa ditulis)." });
     }
-    // The BATAL note was written: the owner must ask HQ to cancel the old order, whatever the key-in result.
-    const tellBatal = (result: string) => batalNow ? sendWa(admin, notify,
-      `🔁 AJWA Reprocess: ${r.id_sale} ${nama} (${staff}) — nota "${BATAL_AWB}" ditulis di Bizapp lama #${bizId}; ${result}. Mohon minta HQ batalkan #${bizId}.`) : Promise.resolve(false);
+    const ret = !isReturn ? undefined : relReturn ? { trk: String(k.return_trk || ""), date: k.return_date || null }
+      : { trk: String(r.tracking_number || ""), date: r.date_return || null };
 
     // Release the order and key in the new Bizapp order now (the same code path as the 6-hourly run).
-    if (!await write(releaseForRekey(kBase, bizId, now, cancel), (q) => q.eq("delivery_status", "Pending").is("pospada_date", null)
-      .or('tracking_number.is.null,tracking_number.eq.""'))) {
-      await tellBatal("order baru TIDAK di-key in (order berubah semasa proses)");
-      await log({ sale: r.id_sale, bizId, state: st.state, ok: false, why: "changed", batal: batalNow });
-      return reply({ ok: false, message: CHANGED + (batalNow ? ` (Nota BATAL sudah ditulis di #${bizId}.)` : "") });
+    const trkNow = String(r.tracking_number || "").trim();
+    if (!await write(releaseForRekey(kBase, bizId, now, cancel, ret), (q) => (trkNow ? q.eq("tracking_number", r.tracking_number) : q.or('tracking_number.is.null,tracking_number.eq.""'))
+      .eq("delivery_status", r.delivery_status).is("pospada_date", null))) {
+      await log({ sale: r.id_sale, bizId, state: st.state, ok: false, why: "changed" });
+      return reply({ ok: false, message: CHANGED });
     }
     let kr: any = {};
     try {
@@ -220,20 +231,20 @@ serve(async (req) => {
     } catch (e) { kr = { error: err(e) }; }
     const { data: after } = await admin.from("customer_purchases").select("bizapp_order_id").eq("id", r.id).maybeSingle();
     const newId = String(after?.bizapp_order_id || "");
-    const oldNote = st.state === "cancelled" ? "" : ` Nota BATAL ada di #${bizId} — HQ perlu batalkan order lama.`;
+    const oldNote = isReturn || st.state === "cancelled" ? "" : ` Nota BATAL ada di #${bizId} — HQ perlu batalkan order lama.`;
     let ok = false, message: string;
     if (isBizId(newId) && newId !== bizId) {
       ok = true;
-      message = `Order baru Bizapp #${newId} di-key in (ganti #${bizId}). Order jadi Shipped — tracking dikemas kini oleh automation bila HQ proses.${oldNote}`;
+      message = `Order baru Bizapp #${newId} di-key in (${isReturn ? "hantar semula order Return, " : ""}ganti #${bizId}). Order jadi Shipped — tracking baru dikemas kini oleh automation bila HQ proses.${oldNote}`;
     } else if (newId.startsWith("LOCK:")) {
       const why = kr.locked?.[0]?.why || "";
       message = `Key in order baru TIDAK PASTI (${newId}) — semak Bizapp ikut no telefon SEBELUM key in manual.${why ? ` ${why}` : ""}`;
     } else {
       const why = kr.held?.[0]?.why || kr.locked?.[0]?.why || kr.errors?.[0] || kr.error || (kr.dry ? "mod ujian (ajwa_live off)" : "tiada respons");
-      message = `Order dilepaskan untuk key in semula tetapi belum di-key in: ${why}. Automation akan cuba lagi pada run seterusnya (atau tekan Reprocess sekali lagi).${oldNote}`;
+      message = `Order dilepaskan untuk key in semula tetapi belum di-key in: ${why}. Automation akan cuba lagi pada run seterusnya (atau tekan Reprocess sekali lagi).${oldNote}` +
+        (isReturn ? " Order kini di Logistic > Pending — tekan Cancel di sana untuk kembalikan ke Return." : "");
     }
-    await tellBatal(ok ? `order baru #${newId} sudah di-key in` : `order baru BELUM di-key in (${message.slice(0, 120)})`);
-    await log({ sale: r.id_sale, bizId, state: st.state, ok, newId, batal: batalNow, keyin: { held: kr.held?.length || 0, errors: kr.errors || kr.error || null } });
+    await log({ sale: r.id_sale, bizId, state: st.state, ok, newId, ret: !!ret, keyin: { held: kr.held?.length || 0, errors: kr.errors || kr.error || null } });
     return reply({ ok, reprocessed: ok, newId: ok ? newId : null, message });
   } catch (e) {
     await log({ purchaseId, ok: false, error: err(e) });

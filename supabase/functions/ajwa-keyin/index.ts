@@ -261,6 +261,8 @@ serve(async (req) => {
       // Owner 2026-12-07: a released order (Reprocess button in Logistic) is keyed in again as a NEW Bizapp
       // order: no GANTI hold, and the duplicate checks skip only its OLD Bizapp order (Susu Ajwa rule 2).
       const rk = rekeyOf(r);
+      // A returned order sent again (Logistic > Return > Reprocess): its old order shipped and came back — expected.
+      const rkReturn = !!rk && r.bizapp_keyin?.rekey_why === "return";
       const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why: rk ? `Key in semula (ganti #${rk}): ${why}` : why, ...extra });
       const late = Date.now() - startedAt > (dry ? MAX_MS : KEYIN_START_MS);
       if (late || keyedCount >= MAX_KEYIN) { hold("Ditangguh ke run seterusnya (had masa/bilangan)"); continue; }
@@ -307,7 +309,7 @@ serve(async (req) => {
         // CBS); any other pending/done order for the customer still holds. CBS rows never count (rule 6).
         const inPend = pendHit(pend, key, name, rk ? new Set([...ourNew, rk]) : ourNew);
         if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
-        if (rk) {
+        if (rk && !rkReturn) {
           const oldTrk = oldShipped(await doneBy(rk), rk);
           if (oldTrk) { hold(`Bizapp lama #${rk} SUDAH DIPROSES HQ (tracking ${oldTrk}) — order baru TIDAK di-key in (elak 2 parcel); tekan Cancel untuk tulis tracking itu`); continue; }
         }
@@ -344,7 +346,7 @@ serve(async (req) => {
 
         // Susu Ajwa rule B: a re-key tells HQ which old order it replaces (NOTA, not on the AWB).
         const form = saveForm({ name, address, hpno: hp, products: plan.products, note, price, cod, agent, weight,
-          date: todayDmy(), token: TOKEN, rand: String(Math.random()), hqNote: rk ? `GANTI #${rk} (BATAL)` : "" });
+          date: todayDmy(), token: TOKEN, rand: String(Math.random()), hqNote: rk ? `GANTI #${rk} (${rkReturn ? "RETURN" : "BATAL"})` : "" });
         const before = new Set(pend.map((x) => String(x.id)));
         let saveResp: any = null;
         try { saveResp = await bz("TRACK_SAVE_ORDER_MULTIPLE_NEW", form, 45_000); } catch (e) { saveResp = { __error: err(e) }; }
@@ -373,7 +375,9 @@ serve(async (req) => {
         const mk = poKeyed.find((k) => k.thisRun && k.sale === r.id_sale);
         if (mk) mk.bizId = bizId;
         const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}),
-          ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}) };
+          ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}),
+          // A Return sent again: nothing to watch on the old order (rekey_done), the return kept for the record.
+          ...(rkReturn ? { rekey_why: "return", return_trk: r.bizapp_keyin.return_trk, return_date: r.bizapp_keyin.return_date, rekey_done: "RETURN" } : {}) };
         const { error: uErr } = await admin.from("customer_purchases").update({
           bizapp_order_id: bizId, bizapp_keyin: snapshot, delivery_status: "Shipped", date_processed: todayYmd(),
           seos: `Dah key in Bizapp #${bizId} - tunggu tracking HQ`,

@@ -280,23 +280,31 @@ export function cancelTarget(r: { bizapp_order_id?: string | null; seos?: string
 
 // ---- Owner 07/12: Reprocess button (Logistic > Pending, AJWA, no tracking) -------------------------------
 // Reprocess = key in a NEW Bizapp order now and put its id on this order; the automation takes over (tracking).
-// The old Bizapp order is read fresh first: shipped -> no reprocess (tracking written); still pending -> the
-// same "BATAL - JANGAN PROSES" note as Cancel first, so HQ never ships both; HQ-cancelled (CBS) -> key in.
-export function reprocessStep(st: BzState, alreadyNoted: boolean): { go: 'key' | 'note' } | { stop: string } {
+// Valid for three only (owner 07/12): the old Bizapp order has the BATAL note (Cancel pressed), HQ cancelled it
+// (CBS), or the order was returned (isReturn: sent again whatever the old order shows). An old order still
+// active in Bizapp -> Cancel first; shipped -> no reprocess (tracking written).
+export function reprocessStep(st: BzState, alreadyNoted: boolean, isReturn = false): { go: 'key' } | { stop: string } {
+  if (isReturn) return { go: 'key' };
   if (st.state === 'tracked') return { stop: 'tracked' };
   if (st.state === 'cancelled') return { go: 'key' };
-  if (st.state === 'pending') return { go: alreadyNoted ? 'key' : 'note' };
+  if (st.state === 'pending') {
+    return alreadyNoted ? { go: 'key' } : { stop: 'Order Bizapp lama masih aktif (belum dibatalkan) — tekan Cancel dulu untuk tulis nota BATAL, kemudian Reprocess.' };
+  }
   if (st.state === 'other') return { stop: st.why };
   return { stop: 'Order Bizapp lama tidak dijumpai dalam senarai pending atau selesai — semak Bizapp' };
 }
 
 // The order released for the key-in (rekeyOf): no Bizapp id / tracking, the old id kept in bizapp_keyin.
-export function releaseForRekey(k: Record<string, unknown> | null | undefined, old: string, nowIso: string, cancel: unknown) {
+// A returned order (ret) goes back to Pending for the key-in; its return tracking/date are kept to undo it.
+export function releaseForRekey(k: Record<string, unknown> | null | undefined, old: string, nowIso: string, cancel: unknown,
+  ret?: { trk: string; date: string | null }) {
   return {
     bizapp_order_id: null as string | null,
     tracking_number: '',
     seos: `REPROCESS — key in semula (ganti #${old})`,
-    bizapp_keyin: { ...(k || {}), rekey_of: old, rekey_at: nowIso, ...(cancel ? { cancel } : {}) },
+    ...(ret ? { delivery_status: 'Pending', date_return: null } : {}),
+    bizapp_keyin: { ...(k || {}), rekey_of: old, rekey_at: nowIso, ...(cancel ? { cancel } : {}),
+      ...(ret ? { rekey_why: 'return', return_trk: ret.trk, return_date: ret.date } : {}) },
   };
 }
 

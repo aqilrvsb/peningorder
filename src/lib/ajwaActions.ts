@@ -2,8 +2,8 @@
 // Both act on the order's Bizapp order and run in the ajwa-cancel edge function, which asks Bizapp for a
 // tracking first (the automation only checks every 6 hours).
 //   Cancel    — tracked: tracking written, cannot cancel; untracked: "BATAL - JANGAN PROSES" note for HQ.
-//   Reprocess — tracked: tracking written, cannot reprocess; otherwise the old order is HQ-cancelled or gets the
-//               BATAL note, then a NEW Bizapp order is keyed in at once and its id put on this order.
+//   Reprocess — valid for three: the old order has the BATAL note (Cancel pressed), HQ cancelled it (CBS), or the
+//               order was returned. A NEW Bizapp order is keyed in at once and its id put on this order.
 
 type OrderLike = {
   seos?: string | null;
@@ -13,6 +13,11 @@ type OrderLike = {
   bundle?: { name?: string | null } | null;
   delivery_status?: string | null;
 };
+
+// Logistic → Return: a returned AJWA order can be reprocessed (a NEW Bizapp order, sent again).
+export function ajwaReturnReprocess(order: OrderLike): boolean {
+  return /ajwa/i.test(String(order.bundle?.name || '')) && order.delivery_status === 'Return';
+}
 
 // The Bizapp order both buttons act on, or '' = no buttons: AJWA, Pending, no tracking yet, keyed into Bizapp.
 // Same rule as supabase/functions/ajwa-keyin logic.ts cancelTarget; ajwa-cancel re-checks everything.

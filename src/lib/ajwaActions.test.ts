@@ -1,7 +1,7 @@
 // Run: node --test src/lib/ajwaActions.test.ts  (fake data only)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaCancelTarget } from './ajwaActions.ts';
+import { ajwaCancelTarget, ajwaReturnReprocess } from './ajwaActions.ts';
 
 // Owner 07/12: Cancel + Reprocess show only for AJWA, Pending, no tracking yet, and a Bizapp order to act on.
 const ajwa = { bundle: { name: 'AJWA ORIGINAL ENAM KOTAK' }, delivery_status: 'Pending', tracking_number: '' };
@@ -19,4 +19,11 @@ test('ajwaCancelTarget: no buttons with tracking, not AJWA, not Pending, not key
   assert.equal(ajwaCancelTarget({ ...ajwa, delivery_status: 'Shipped', bizapp_order_id: '151000001' }), '');
   assert.equal(ajwaCancelTarget({ ...ajwa, bizapp_order_id: null, seos: 'Pending' }), '');
   assert.equal(ajwaCancelTarget({ ...ajwa, bizapp_order_id: 'LOCK:ab12cd34' }), '');
+});
+
+// Owner 07/12: a returned AJWA order can be reprocessed (sent again) from Logistic → Return.
+test('ajwaReturnReprocess: AJWA orders in Return only', () => {
+  assert.equal(ajwaReturnReprocess({ bundle: { name: 'AJWA ORIGINAL ENAM KOTAK' }, delivery_status: 'Return', tracking_number: '632200000001' }), true);
+  assert.equal(ajwaReturnReprocess({ bundle: { name: 'AL KAUSSAR 1 BOTOL' }, delivery_status: 'Return' }), false);
+  assert.equal(ajwaReturnReprocess({ bundle: { name: 'AJWA ORIGINAL ENAM KOTAK' }, delivery_status: 'Shipped' }), false);
 });
