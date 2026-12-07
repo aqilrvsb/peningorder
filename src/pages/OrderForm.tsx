@@ -33,6 +33,7 @@ import { cn, getMalaysiaDate, getMalaysiaYesterday, postcodeToNegeri } from '@/l
 import { put } from '@vercel/blob';
 import { Card } from '@/components/ui/card';
 import { PageHeader, IconTile, MissingHint, type Tone } from '@/components/common/SoftUI';
+import { editSeo } from '@/lib/collectionSeo';
 
 const PLATFORM_OPTIONS = ['Facebook', 'Threads', 'Tiktok', 'Database', 'Google'];
 const JENIS_CLOSING_OPTIONS = ['Manual', 'Wa Bot', 'Website', 'Call'];
@@ -1152,6 +1153,8 @@ const OrderForm: React.FC = () => {
             kurier,
             tracking_number: trackingNumber,
             delivery_status: editStatus, // Pending after edit (webhook may set Return on cancel)
+            // seo follows the payment like at key-in (CASH/Pickup collected; COD not until delivered)
+            ...(editSeo(formData.caraBayaran, editStatus) !== undefined && { seo: editSeo(formData.caraBayaran, editStatus) }),
             jenis_platform: formData.jenisPlatform,
             jenis_customer: editFinalCustomerType,
             jenis_closing: formData.jenisClosing,

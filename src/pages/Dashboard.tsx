@@ -4,6 +4,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { usePospadaEnabled } from '@/hooks/usePospadaEnabled';
 import { isPospadaBooking, isRejectedOrder } from '@/lib/pospada';
+import { dashboardCollected } from '@/lib/collectionSeo';
 import { supabase } from '@/integrations/supabase/client';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -600,8 +601,8 @@ const Dashboard: React.FC = () => {
       .filter((o: any) => isPospadaBooking(o) && o.date_order >= startDate && o.date_order <= endDate)
       .reduce((sum, o) => sum + (Number(o.total_sale) || 0), 0);
 
-    // Total Collection (orders with seo === 'Successful Delivery')
-    const collectionOrders = filteredAllOrders.filter(o => o.seo === 'Successful Delivery');
+    // Total Collection (orders with seo === 'Successful Delivery'; never a Rejected / Cancelled order)
+    const collectionOrders = filteredAllOrders.filter(o => dashboardCollected(o));
     const totalCollection = collectionOrders.reduce((sum, o) => sum + (Number(o.harga_jualan_sebenar) || 0), 0);
 
     // Return (only orders with delivery_status = 'Return')
