@@ -635,3 +635,28 @@ test('releaseForRekey: a returned order goes back to Pending for the key-in, the
   });
   assert.equal('delivery_status' in releaseForRekey({}, '151000002', 'T', undefined), false);
 });
+
+// Susu Ajwa 07/12: the notes of a re-key. NOTA (HQ only) names the old order; the AWB note (printed for the
+// customer/rider) keeps the mix note — a returned order sent again as CASH adds "GANTI <old trk> - DAH BAYAR".
+import { rekeyNotes, returnReason } from './logic.ts';
+test('rekeyNotes: a normal key-in keeps the AWB note and has no NOTA', () => {
+  assert.deepEqual(rekeyNotes('', false, '', true, '2susu 4coco'), { note: '2susu 4coco', hqNote: '' });
+});
+test('rekeyNotes: a re-key after Cancel/CBS -> NOTA "GANTI #old (BATAL)"', () => {
+  assert.deepEqual(rekeyNotes('151000001', false, '', true, '2susu 4coco'), { note: '2susu 4coco', hqNote: 'GANTI #151000001 (BATAL)' });
+});
+test('rekeyNotes: a returned order sent again -> NOTA with the old tracking; COD keeps the AWB note', () => {
+  assert.deepEqual(rekeyNotes('151000001', true, '632200000001', true, '2susu 4coco'),
+    { note: '2susu 4coco', hqNote: 'GANTI #151000001 (RETURN 632200000001) - hantar semula' });
+});
+test('rekeyNotes: a returned order sent again as CASH -> AWB note adds "GANTI <old trk> - DAH BAYAR"', () => {
+  assert.deepEqual(rekeyNotes('151000001', true, '632200000001', false, '2susu 4coco'),
+    { note: '2susu 4coco - GANTI 632200000001 - DAH BAYAR', hqNote: 'GANTI #151000001 (RETURN 632200000001) - hantar semula' });
+  assert.equal(rekeyNotes('151000001', true, '632200000001', false, '').note, 'GANTI 632200000001 - DAH BAYAR');
+});
+test('returnReason: the RTS reason jnt-track-sync wrote in nota_staff', () => {
+  assert.equal(returnReason('Nota lain | RTS 03/12: Alamat tidak lengkap'), 'Alamat tidak lengkap');
+  assert.equal(returnReason('RTS 03/12: Customer refused'), 'Customer refused');
+  assert.equal(returnReason(''), '');
+  assert.equal(returnReason(null), '');
+});

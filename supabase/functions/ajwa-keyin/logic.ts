@@ -373,3 +373,20 @@ export function keyChange(k: { bundle_id?: string; price?: unknown; jenis?: stri
   const same = k.bundle_id === r.bundle_id && Number(k.price) === Number(r.total_sale) && (!k.jenis || k.jenis === jenis);
   return same ? null : `${r.bundle_id}|${Number(r.total_sale)}|${jenis}`;
 }
+
+// Notes of a key-in (Susu Ajwa 07/12). note = AWB note (printed, the customer/rider see it); hqNote = NOTA (HQ only).
+// A re-key names the old order in the NOTA; a returned order sent again also names the return tracking, and when it
+// goes as CASH (paid) the AWB note says so too: "GANTI <old trk> - DAH BAYAR" (Susu's 22/11 precedent).
+export function rekeyNotes(rk: string, rkReturn: boolean, retTrk: string, cod: boolean, baseNote: string): { note: string; hqNote: string } {
+  if (!rk) return { note: baseNote, hqNote: '' };
+  if (!rkReturn) return { note: baseNote, hqNote: `GANTI #${rk} (BATAL)` };
+  const hqNote = `GANTI #${rk} (RETURN${retTrk ? ' ' + retTrk : ''}) - hantar semula`;
+  return { note: cod ? baseNote : [baseNote, `GANTI ${retTrk} - DAH BAYAR`].filter(Boolean).join(' - '), hqNote };
+}
+
+// The return reason jnt-track-sync wrote in nota_staff ("... | RTS 03/12: <reason>"), or ''.
+const RTS_REASON = new RegExp('RTS [0-9]{2}/[0-9]{2}: ([^|]*)$');
+export function returnReason(nota: string | null | undefined): string {
+  const m = RTS_REASON.exec(String(nota || '').trim());
+  return m ? m[1].trim() : '';
+}

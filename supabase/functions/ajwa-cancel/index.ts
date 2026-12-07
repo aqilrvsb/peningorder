@@ -15,12 +15,12 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { bz, bzLogin, sendWa, type BzSession } from "../ajwa-keyin/bizapp.ts";
-import { batalForm, bzOrderState, cancelTarget, rekeyOf, releaseForRekey, reprocessStep, PID } from "../ajwa-keyin/logic.ts";
+import { batalForm, bzOrderState, cancelTarget, rekeyOf, releaseForRekey, reprocessStep, returnReason, PID } from "../ajwa-keyin/logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const BATAL_AWB = "BATAL - JANGAN PROSES";
 const COLS = "id,id_sale,name_customer,phone_customer,marketer_id_staff,bundle_id,delivery_status,tracking_number,date_processed," +
-  "seos,bizapp_order_id,bizapp_keyin,pospada_date,date_return";
+  "seos,bizapp_order_id,bizapp_keyin,pospada_date,date_return,nota_staff";
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret" };
 const reply = (body: Record<string, unknown>) => new Response(JSON.stringify(body), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
 const err = (e: unknown) => String((e as any)?.message || e);
@@ -208,10 +208,13 @@ serve(async (req) => {
     }
     let cancel: any = k.cancel?.biz === bizId ? k.cancel : undefined;
     if (st.state === "cancelled") cancel = { ...(cancel || { biz: bizId, at: now, by }), done_at: now };
+    // A Return: show why it came back (jnt-track-sync's RTS note), so the owner checks the address / COD first.
+    const rts = isReturn ? returnReason(r.nota_staff) : "";
+    const rtsNote = rts ? ` Sebab return: ${rts}.` : "";
     if (dry) {
       return reply({ ok: true, dry: true, state: st.state, message: "Boleh reprocess: " +
         (isReturn ? `order Return (Bizapp lama #${bizId})` : `Bizapp lama #${bizId} ${st.state === "cancelled" ? "sudah dibatalkan HQ" : "ada nota BATAL"}`) +
-        " — order baru akan di-key in (ujian — tiada apa ditulis)." });
+        " — order baru akan di-key in (ujian — tiada apa ditulis)." + rtsNote });
     }
     const ret = !isReturn ? undefined : relReturn ? { trk: String(k.return_trk || ""), date: k.return_date || null }
       : { trk: String(r.tracking_number || ""), date: r.date_return || null };
@@ -235,7 +238,7 @@ serve(async (req) => {
     let ok = false, message: string;
     if (isBizId(newId) && newId !== bizId) {
       ok = true;
-      message = `Order baru Bizapp #${newId} di-key in (${isReturn ? "hantar semula order Return, " : ""}ganti #${bizId}). Order jadi Shipped — tracking baru dikemas kini oleh automation bila HQ proses.${oldNote}`;
+      message = `Order baru Bizapp #${newId} di-key in (${isReturn ? "hantar semula order Return, " : ""}ganti #${bizId}). Order jadi Shipped — tracking baru dikemas kini oleh automation bila HQ proses.${oldNote}${rtsNote}`;
     } else if (newId.startsWith("LOCK:")) {
       const why = kr.locked?.[0]?.why || "";
       message = `Key in order baru TIDAK PASTI (${newId}) — semak Bizapp ikut no telefon SEBELUM key in manual.${why ? ` ${why}` : ""}`;
