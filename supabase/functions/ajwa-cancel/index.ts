@@ -129,7 +129,8 @@ serve(async (req) => {
       }
       await log({ sale: r.id_sale, bizId, state: "tracked", ok: false });
       return reply({ ok: false, tracked: true, trk: st.trk, dry,
-        message: `Bizapp #${bizId} sudah ada tracking ${st.trk} — order ini TIDAK boleh ${RP ? "reprocess" : "cancel/reject"}. Tracking sudah dikemas kini (order jadi Shipped).` });
+        message: `Bizapp #${bizId} sudah ada tracking ${st.trk} — order ini TIDAK boleh ${RP ? "reprocess" : "cancel/reject"}. Tracking sudah dikemas kini (order jadi Shipped).` +
+        ` Terlambat — parcel #${bizId} trk ${st.trk} sudah dicetak; untuk hentikan, minta HQ/J&T tahan sebelum pickup.` });
     }
 
     // ---- Cancel -----------------------------------------------------------------------------------------------

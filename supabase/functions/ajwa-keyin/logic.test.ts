@@ -578,3 +578,44 @@ test('releaseForRekey: clears the Bizapp id + tracking, keeps the old id for the
   const q = releaseForRekey(null, '151000002', 'T', undefined);
   assert.deepEqual(q.bizapp_keyin, { rekey_of: '151000002', rekey_at: 'T' });
 });
+
+// ---- Susu Ajwa 07/12 rules for the buttons (fake phones/ids) ----
+import { pendHit, oldShipped } from './logic.ts';
+// Rule 6: a done-list row with trackingno "CBS" (HQ cancelled) is not a sale: never a dupe.
+test('splitDupes: CBS rows never count; a re-key skips only its OLD Bizapp id', () => {
+  const now = new Date('2026-12-07T04:00:00Z');
+  const mine = { products: [A], mix: { susu: 4, coco: 0 } };
+  const list = [
+    bzo({ id: '21', productid: A, transactiondate: '06/12/2026 10:00 AM', trackingno: 'CBS' }),
+    bzo({ id: '22', productid: A, transactiondate: '06/12/2026 11:00 AM', trackingno: 'cbs ' }),
+    bzo({ id: '23', productid: A, transactiondate: '06/12/2026 12:00 PM' }),
+  ];
+  assert.deepEqual(splitDupes(list, '60123000001', mine, now).same.map((o) => o.id), ['23']);
+  assert.deepEqual(splitDupes(list, '60123000001', mine, now, '23').same.map((o) => o.id), []);
+  assert.deepEqual(splitDupes(list, '60123000001', mine, now, '99').same.map((o) => o.id), ['23']);
+});
+test('poDupes: a PeningOrder order whose Bizapp order HQ cancelled (CBS) never counts; a re-key skips its old id', () => {
+  const now = new Date('2026-12-07T04:00:00Z');
+  const k = (sale: string, bizId: string, extra: any = {}) => ({ phone: '60123000001', sale, at: '2026-12-06T00:00:00Z', pack: { products: [A], mix: { susu: 4, coco: 0 } }, bizId, bundle: 'B', ...extra });
+  const mine = { products: [A], mix: { susu: 4, coco: 0 }, address: 'NO 1 JALAN X, 43000 KAJANG, SELANGOR' };
+  assert.equal(poDupes('60123000001', [k('ON-11', '151000011', { cbs: true })], mine, now).hold, null);
+  assert.equal(poDupes('60123000001', [k('ON-12', '151000012')], mine, now, '151000012').hold, null);
+  assert.equal(poDupes('60123000001', [k('ON-12', '151000012')], mine, now, '151000099').hold?.sale, 'ON-12');
+});
+// Rule 2: the Reprocess bypass covers only the OLD #id: any other pending order for the phone still holds.
+test('pendHit: pending Bizapp order for the same phone or name, except the skipped ids', () => {
+  const pend = [bzo({ id: '31', hpno: '60123000001', customername: 'ALI' }), bzo({ id: '32', hpno: '0199000002', customername: 'SITI ABU' })];
+  assert.equal(pendHit(pend, '123000001', 'X', new Set())?.id, '31');
+  assert.equal(pendHit(pend, '123000001', 'X', new Set(['31'])), undefined);
+  assert.equal(pendHit(pend, '177000007', 'SITI ABU', new Set())?.id, '32');
+  assert.equal(pendHit(pend, '177000007', 'NOBODY', new Set()), undefined);
+});
+// The old order of a re-key got a real tracking before the new key-in: never key a second parcel.
+test('oldShipped: the old Bizapp order in the done list with a real tracking (not CBS)', () => {
+  const list = [bzo({ id: '41', trackingno: '632200000041' }), bzo({ id: '42', trackingno: 'CBS' }), bzo({ id: '43', trackingno: '' })];
+  assert.equal(oldShipped(list, '41'), '632200000041');
+  assert.equal(oldShipped(list, '42'), '');
+  assert.equal(oldShipped(list, '43'), '');
+  assert.equal(oldShipped(list, '44'), '');
+  assert.equal(oldShipped(list, ''), '');
+});

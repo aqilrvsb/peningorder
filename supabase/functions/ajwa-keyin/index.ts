@@ -17,7 +17,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
@@ -186,7 +186,12 @@ serve(async (req) => {
               .eq("id", r.id).eq("owner_user_id", OWNER);
             if (error) throw error;
           }
-          if (st.state === "tracked") out.oldBz.push({ ...brief(r), bizId: old, once: true, why: `Bizapp lama #${old} SUDAH DIPROSES HQ (tracking ${st.trk}) walaupun diganti #${now} — 2 parcel mungkin keluar, semak` });
+          if (st.state === "tracked") {
+            out.oldBz.push({ ...brief(r), bizId: old, once: true, why: `Bizapp lama #${old} SUDAH DIPROSES HQ (tracking ${st.trk}) walaupun diganti #${now} — 2 parcel mungkin keluar, semak` });
+            // Susu Ajwa 07/12 rule 4: two COD parcels to one customer cost a return — the one alert sent at once
+            // (once: rekey_done is saved above, so the next run does not see it again).
+            if (!dry) await sendWa(admin, conf.notify_phone, `⚠️ HQ tetap proses #${old} (trk ${st.trk}) walaupun BATAL — dua parcel ke pelanggan ${r.id_sale} ${brief(r).nama}, minta HQ/J&T tahan salah satu sebelum pickup`);
+          }
         } else {
           out.oldBz.push({ ...brief(r), bizId: old, why: st.state === "other" ? `Bizapp lama #${old} (diganti #${now}): ${st.why}` : `Bizapp lama #${old} belum dibatalkan HQ (diganti #${now}) — minta HQ batalkan` });
         }
@@ -231,7 +236,7 @@ serve(async (req) => {
       const products = Array.isArray(k.bizapp_keyin?.products) ? k.bizapp_keyin.products : ((bMix && planCombo(bMix)?.products) || []);
       return { phone: String(k.phone_customer || ""), sale: k.id_sale, bundle: bname.get(k.bundle_id) || "",
         bizId: /^\d+$/.test(k.bizapp_order_id || "") ? k.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(k.seos || "") || [])[1] || String(k.bizapp_order_id || "")),
-        pack: { products, mix: kMix || bMix },
+        pack: { products, mix: kMix || bMix }, cbs: !!k.bizapp_keyin?.cancel?.done_at,
         at: new Date(latest(k.created_at, k.bizapp_keyin?.keyed_at, k.date_processed ? `${k.date_processed}T23:59:59+08:00` : null)).toISOString() };
     });
     const ourNew = new Set<string>(); // Bizapp ids this run created: not "already pending" for this run's next order (Susu Ajwa (a)(iii))
@@ -254,7 +259,7 @@ serve(async (req) => {
     for (const r of queue) {
       const b = brief(r);
       // Owner 2026-12-07: a released order (Reprocess button in Logistic) is keyed in again as a NEW Bizapp
-      // order: no GANTI hold and no duplicate checks (PeningOrder or Bizapp). The data checks below still apply.
+      // order: no GANTI hold, and the duplicate checks skip only its OLD Bizapp order (Susu Ajwa rule 2).
       const rk = rekeyOf(r);
       const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why: rk ? `Key in semula (ganti #${rk}): ${why}` : why, ...extra });
       const late = Date.now() - startedAt > (dry ? MAX_MS : KEYIN_START_MS);
@@ -280,7 +285,7 @@ serve(async (req) => {
       const address = tidy.address;
       if (!tidy.postcode) { hold("Alamat tiada poskod sah (dalam alamat & kolum poskod) — semak"); continue; }
       const mine = { products: plan.products, mix, address };
-      const po = rk ? { hold: null, repeat: [] as PoKeyed[] } : poDupes(hp, poKeyed, mine, new Date());
+      const po = poDupes(hp, poKeyed, mine, new Date(), rk);
       if (po.hold) {
         const h = po.hold;
         hold(`No telefon sama dengan ${h.sale}${h.bizId ? ` #${h.bizId}` : ""} (${h.bundle}) dalam 7 hari — ${h.thisRun && !samePack(mine, h.pack) ? "pek lain, alamat sama" : "pek sama"}: mungkin order berganda`);
@@ -298,17 +303,21 @@ serve(async (req) => {
 
       let claimed = false;
       try {
-        if (!rk) {
-          const inPend = pend.find((x) => !ourNew.has(String(x.id)) && (String(x.hpno || "").replace(/\D/g, "").endsWith(key) || bzName(x.customername) === name));
-          if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
-          const dd = splitDupes(await doneBy(key), hp, mine, new Date());
-          if (dd.same.length) {
-            const h = dd.same[0];
-            hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
-            continue;
-          }
-          info2.push(...dd.other.map((h) => `pelanggan ulang: ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`));
+        // Susu Ajwa 07/12 rule 2: a Reprocess skips only its OLD Bizapp order (still pending with the BATAL note, or
+        // CBS); any other pending/done order for the customer still holds. CBS rows never count (rule 6).
+        const inPend = pendHit(pend, key, name, rk ? new Set([...ourNew, rk]) : ourNew);
+        if (inPend) { hold(`Sudah ada dalam pending Bizapp #${inPend.id} (${inPend.customername})`); continue; }
+        if (rk) {
+          const oldTrk = oldShipped(await doneBy(rk), rk);
+          if (oldTrk) { hold(`Bizapp lama #${rk} SUDAH DIPROSES HQ (tracking ${oldTrk}) — order baru TIDAK di-key in (elak 2 parcel); tekan Cancel untuk tulis tracking itu`); continue; }
         }
+        const dd = splitDupes(await doneBy(key), hp, mine, new Date(), rk);
+        if (dd.same.length) {
+          const h = dd.same[0];
+          hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
+          continue;
+        }
+        info2.push(...dd.other.map((h) => `pelanggan ulang: ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`));
         const infos = await Promise.all(plan.products.map(productInfo));
         if (infos.some((i) => !i.ok)) { hold(`Produk Bizapp berubah (${infos.map((i) => i.name || "?").join(" + ")}) — semak id combo`); continue; }
         const agent = infos.reduce((s, i) => s + i.agent, 0);

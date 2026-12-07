@@ -155,9 +155,11 @@ const DUPE_DAYS = 7;
 // Done-list orders that block a key-in: same phone within 7 days, by any agent, whatever the products
 // (final review #1: a hand-keyed order whose mix was corrected later must still block).
 // An unreadable date counts as recent (hold, never guess). `_products` kept for the callers' signature.
+// A "CBS" row (HQ cancelled it) is not a sale and never counts (Susu Ajwa 07/12 rule 6).
 export function dupeHits(list: BzOrder[], phone: string, _products: string[], now: Date): BzOrder[] {
   const key = phoneKey(phone);
   return list.filter((o) => {
+    if (/^cbs$/i.test(String(o.trackingno || '').trim())) return false;
     if (!key || !String(o.hpno || '').replace(/\D/g, '').endsWith(key)) return false;
     const t = bzTime(o.transactiondate);
     return !(t !== null && now.getTime() - t > DUPE_DAYS * 86400000);
@@ -218,8 +220,9 @@ export function samePack(a: Pack, b: Pack): boolean {
   return a.mix.susu === b.mix.susu && a.mix.coco === b.mix.coco;
 }
 // Bizapp done-list, same phone, last 7 days: same pack -> held; another pack -> keyed, reported as a repeat customer.
-export function splitDupes(list: BzOrder[], phone: string, mine: Pack, now: Date): { same: BzOrder[]; other: BzOrder[] } {
-  const hits = dupeHits(list, phone, mine.products, now);
+// skipId = the OLD Bizapp order of a Reprocess: the only order its bypass covers (Susu Ajwa 07/12 rule 2).
+export function splitDupes(list: BzOrder[], phone: string, mine: Pack, now: Date, skipId = ''): { same: BzOrder[]; other: BzOrder[] } {
+  const hits = dupeHits(skipId ? list.filter((o) => String(o.id) !== skipId) : list, phone, mine.products, now);
   const same = hits.filter((o) => samePack(mine, { products: bzProducts(o), mix: bzMix(o) }));
   return { same, other: hits.filter((o) => !same.includes(o)) };
 }
@@ -227,11 +230,12 @@ export function splitDupes(list: BzOrder[], phone: string, mine: Pack, now: Date
 // PeningOrder orders keyed in the last 7 days (Pending/Shipped/Success only), plus this run's key-ins:
 // same pack -> held; another pack -> keyed, reported as a repeat customer; but two orders of one run with
 // another pack to the SAME address -> the newer is held (Susu Ajwa (a)(ii)/(iii)).
-export type PoKeyed = { phone: string; sale: string; at: string; pack: Pack; bizId: string; bundle: string; address?: string; thisRun?: boolean };
-export function poDupes(phone: string, keyed: PoKeyed[], mine: Pack & { address: string }, now: Date): { hold: PoKeyed | null; repeat: PoKeyed[] } {
+// cbs = its Bizapp order was cancelled by HQ: not a sale, never a dupe. skipBiz = the OLD id of a Reprocess.
+export type PoKeyed = { phone: string; sale: string; at: string; pack: Pack; bizId: string; bundle: string; address?: string; thisRun?: boolean; cbs?: boolean };
+export function poDupes(phone: string, keyed: PoKeyed[], mine: Pack & { address: string }, now: Date, skipBiz = ''): { hold: PoKeyed | null; repeat: PoKeyed[] } {
   const key = phoneKey(phone);
   const norm = (a: string | undefined) => String(a || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const recent = !key ? [] : keyed.filter((k) => String(k.phone || '').replace(/\D/g, '').endsWith(key) &&
+  const recent = !key ? [] : keyed.filter((k) => !k.cbs && !(skipBiz && k.bizId === skipBiz) && String(k.phone || '').replace(/\D/g, '').endsWith(key) &&
     now.getTime() - new Date(k.at).getTime() <= DUPE_DAYS * 86400000);
   const hold = recent.find((k) => samePack(mine, k.pack)) || recent.find((k) => k.thisRun && norm(k.address) === norm(mine.address)) || null;
   return { hold, repeat: hold ? [] : recent };
@@ -294,6 +298,19 @@ export function releaseForRekey(k: Record<string, unknown> | null | undefined, o
     seos: `REPROCESS — key in semula (ganti #${old})`,
     bizapp_keyin: { ...(k || {}), rekey_of: old, rekey_at: nowIso, ...(cancel ? { cancel } : {}) },
   };
+}
+
+// Bizapp PENDING order for the same customer (phone or exact name) -> always held. skip = orders this run
+// created + the OLD id of a Reprocess (Susu Ajwa 07/12 rule 2: any other pending order still holds).
+export function pendHit(pend: BzOrder[], key: string, name: string, skip: Set<string>): BzOrder | undefined {
+  return pend.find((x) => !skip.has(String(x.id)) && (String(x.hpno || '').replace(/[^0-9]/g, '').endsWith(key) || bzName(x.customername) === name));
+}
+
+// The OLD order of a Reprocess already has a real tracking (HQ shipped it): a new key-in would be a 2nd parcel.
+export function oldShipped(list: BzOrder[], oldId: string): string {
+  const o = oldId ? list.find((x) => String(x.id) === oldId) : undefined;
+  const t = String(o?.trackingno || '').trim();
+  return t && !/^cbs$/i.test(t) ? t : '';
 }
 
 // ---- Cancel = "BATAL - JANGAN PROSES" note on the untracked Bizapp order --------------------------
