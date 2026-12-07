@@ -387,7 +387,7 @@ export function returnReason(nota: string | null | undefined): string {
 export function a5Patch(trk: string, bizId: string, dateProcessed: string | null | undefined, today: string) {
   return {
     tracking_number: trk, delivery_status: 'Shipped', bizapp_order_id: bizId,
-    seos: 'J&T: Tracking dah keluar — menunggu pickup J&T',
+    seos: 'J&T: Tracking dah keluar — tunggu status J&T',
     ...(dateProcessed ? {} : { date_processed: today }),
   };
 }

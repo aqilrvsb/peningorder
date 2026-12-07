@@ -656,7 +656,7 @@ test('a5Patch: writes the tracking, Shipped, the Bizapp id and a Parcel Status t
   assert.equal(p.tracking_number, '632200000001');
   assert.equal(p.delivery_status, 'Shipped');
   assert.equal(p.bizapp_order_id, '151000001');
-  assert.equal(p.seos, 'J&T: Tracking dah keluar — menunggu pickup J&T');
+  assert.equal(p.seos, 'J&T: Tracking dah keluar — tunggu status J&T'); // A5 cannot know if J&T picked it up yet
   assert.equal('date_processed' in p, false);
 });
 test('a5Patch: the Parcel Status no longer says "tunggu tracking" and never trips the problem-parcel alert', () => {
