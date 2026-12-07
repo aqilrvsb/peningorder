@@ -646,3 +646,22 @@ test('returnReason: the RTS reason jnt-track-sync wrote in nota_staff', () => {
   assert.equal(returnReason(''), '');
   assert.equal(returnReason(null), '');
 });
+
+// Owner 07/12 ("update tak tracking ... mcm xde"): A5 wrote the tracking but left the Parcel Status at
+// "Dah key in Bizapp #N - tunggu tracking HQ" until J&T's first scan, so a tracked order looked untracked.
+import { a5Patch } from './logic.ts';
+const PROBLEM = new RegExp('problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return', 'i');
+test('a5Patch: writes the tracking, Shipped, the Bizapp id and a Parcel Status that says the tracking is out', () => {
+  const p = a5Patch('632200000001', '151000001', '2026-12-07', '2026-12-08');
+  assert.equal(p.tracking_number, '632200000001');
+  assert.equal(p.delivery_status, 'Shipped');
+  assert.equal(p.bizapp_order_id, '151000001');
+  assert.equal(p.seos, 'J&T: Tracking dah keluar — menunggu pickup J&T');
+  assert.equal('date_processed' in p, false);
+});
+test('a5Patch: the Parcel Status no longer says "tunggu tracking" and never trips the problem-parcel alert', () => {
+  const p = a5Patch('632200000001', '151000001', null, '2026-12-08');
+  assert.equal(/tunggu tracking/i.test(p.seos), false);
+  assert.equal(PROBLEM.test(p.seos), false);
+  assert.equal(p.date_processed, '2026-12-08');
+});

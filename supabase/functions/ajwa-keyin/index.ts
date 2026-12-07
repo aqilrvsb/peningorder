@@ -17,7 +17,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, type DailyData } from "./report.ts";
@@ -158,9 +158,7 @@ serve(async (req) => {
         if ("flag" in t5) { out.flags.push({ ...brief(r), bizId, why: t5.flag }); continue; }
         const trk = t5.trk;
         if (!dry) {
-          const patch: any = { tracking_number: trk, delivery_status: "Shipped", bizapp_order_id: bizId };
-          if (!r.date_processed) patch.date_processed = todayYmd();
-          const { error } = await admin.from("customer_purchases").update(patch).eq("id", r.id).eq("owner_user_id", OWNER)
+          const { error } = await admin.from("customer_purchases").update(a5Patch(trk, bizId, r.date_processed, todayYmd())).eq("id", r.id).eq("owner_user_id", OWNER)
             .in("delivery_status", ["Pending", "Shipped"]).or('tracking_number.is.null,tracking_number.eq.""');
           if (error) throw error;
         }

@@ -380,3 +380,14 @@ export function returnReason(nota: string | null | undefined): string {
   const m = RTS_REASON.exec(String(nota || '').trim());
   return m ? m[1].trim() : '';
 }
+
+// A5 found HQ's J&T tracking in Bizapp: the order update. The Parcel Status says the tracking is out (owner 07/12:
+// "tunggu tracking HQ" on a tracked order looked like no tracking); jnt-track-sync replaces it at J&T's first scan.
+// Must never match the problem-parcel regex (stamp_problem_at trigger).
+export function a5Patch(trk: string, bizId: string, dateProcessed: string | null | undefined, today: string) {
+  return {
+    tracking_number: trk, delivery_status: 'Shipped', bizapp_order_id: bizId,
+    seos: 'J&T: Tracking dah keluar — menunggu pickup J&T',
+    ...(dateProcessed ? {} : { date_processed: today }),
+  };
+}
