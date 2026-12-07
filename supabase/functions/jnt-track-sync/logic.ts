@@ -28,3 +28,105 @@ export function isDue(r: { jnt_ok_at?: string | null; jnt_try_at?: string | null
   const tried = r.jnt_try_at ? Date.parse(r.jnt_try_at) : 0;
   return nowMs - ok > RECHECK_MS && nowMs - tried > RETRY_MS;
 }
+
+// ---- J&T event classification (moved from index.ts so it is tested) ----
+// The stamp_problem_at trigger regex: a seos text written here must not match it unless it IS a problem.
+export const PROBLEM_RE = /problem|failed|gagal|unsuccess|unable|reject|reschedul|not available|no answer|wrong address|attempt|tidak dapat|return/i;
+
+export type Ev = { ts: number; s: string; l: string };
+
+// Unix seconds -> Kuala Lumpur date parts.
+export const klYmd = (ts: number) => new Date((ts + 8 * 3600) * 1000).toISOString().slice(0, 10);
+export const ddmm = (ts: number) => { const y = klYmd(ts); return `${y.slice(8, 10)}/${y.slice(5, 7)}`; };
+export const dp = (l: string) => (l || "").replace(/^Drop Point /i, "DP ").replace(/\s+-\s+.*$/, "").trim();
+// J&T sometimes base64-encodes the reason ("Returned - UGVuZXJpbWEgU2VuZGlyaQ==").
+export const unb64 = (s: string) => {
+  if (!/^[A-Za-z0-9+/]{8,}={0,2}$/.test(s)) return s;
+  try { const t = atob(s); return /^[\x20-\x7E]+$/.test(t) ? t : s; } catch { return s; }
+};
+export const reasonOf = (e?: Ev) => (e ? unb64(e.s.replace(/^(On Hold|Return Confirm|Returned|Return)\s*-\s*/i, "").trim()) : "");
+
+export type Verdict =
+  | { kind: "success"; date: string; note: string; who: string }
+  | { kind: "return"; date: string; reason: string }
+  | { kind: "seos"; seos: string }
+  | { kind: "skip"; note: string };
+
+// Port of jtsync2.js classification.
+export function classify(ev: Ev[]): Verdict {
+  if (!ev.length) return { kind: "skip", note: "no tracking.my events" };
+  const old = [...ev].reverse(); // oldest first
+  const ret = old.find((e) => /^Return/i.test(e.s));
+  const delivered = ev.find((e) => /^Delivered/i.test(e.s));
+  // failed delivery attempts = an On Hold right after an On Delivery
+  const fails: Ev[] = [];
+  let onDel = false;
+  for (const e of old) {
+    if (/^On Delivery/i.test(e.s)) onDel = true;
+    else if (/^On Hold/i.test(e.s)) { if (onDel) fails.push(e); onDel = false; }
+    else if (!/^Arrived/i.test(e.s)) onDel = false;
+  }
+  // A "Delivered" that comes after a Return event is the parcel reaching the sender -> Return.
+  if (delivered && !(ret && ret.ts <= delivered.ts)) {
+    return { kind: "success", date: klYmd(delivered.ts), note: `${delivered.s} @ ${dp(delivered.l)}`, who: unb64(delivered.s.replace(/^Delivered\s*-?\s*/i, "").trim()) };
+  }
+  if (ret) {
+    const why = [reasonOf(ret), fails.length ? reasonOf(fails[fails.length - 1]) : ""].filter(Boolean);
+    return { kind: "return", date: klYmd(ret.ts), reason: [...new Set(why)].join(" / ") || "Return" };
+  }
+  const last = ev[0];
+  const pickedUp = ev.some((e) => /^(Picked Up|Departure|Arrived|On Delivery)/i.test(e.s));
+  if (fails.length) {
+    const f = fails[fails.length - 1];
+    let s = `J&T: Failed delivery attempt ${fails.length}x: ${reasonOf(f)} (${fails.map((x) => ddmm(x.ts)).join(", ")}) - ${dp(f.l)}`;
+    if (/^On Delivery/i.test(last.s) && last !== f) s = `J&T: On Delivery hari ini (cubaan ke-${fails.length + 1}) - ` + s.slice(5);
+    return { kind: "seos", seos: s };
+  }
+  if (!pickedUp && /^On Hold/i.test(last.s)) {
+    let s = `J&T: Menunggu pickup J&T di ${dp(last.l)} (isu HQ: ${reasonOf(last)})`;
+    if (PROBLEM_RE.test(s)) s = `J&T: Menunggu pickup J&T di ${dp(last.l)} (isu HQ)`;
+    return { kind: "seos", seos: s };
+  }
+  if (/^On Hold/i.test(last.s) && /sedang diatur|being arranged|arrived at (the )?DP/i.test(last.s)) {
+    return { kind: "seos", seos: `J&T: Sampai di DP, sedang diatur untuk penghantaran (${ddmm(last.ts)}) - ${dp(last.l)}` };
+  }
+  if (/^On Hold/i.test(last.s)) {
+    return { kind: "seos", seos: `J&T: Problem - ${last.s} (${ddmm(last.ts)}) - ${dp(last.l)}` };
+  }
+  let s = `J&T: ${last.s} - ${dp(last.l)}`;
+  if (PROBLEM_RE.test(s)) s = `J&T: ${last.s.split(" - ")[0]} - ${dp(last.l)}`;
+  return { kind: "seos", seos: s };
+}
+
+// The order patch for a delivered parcel. Owner 07/12: Success = "Successful Delivery" in seo (Dashboard Total
+// Collection counts seo) AND seos (Parcel Status), like the ParcelDaily webhook and the manual button.
+// COD not collected yet: date_payment = delivery date + cod_remit_manual (J&T remits to HQ, not to us).
+// Susu Ajwa #11: received by someone else (neighbour, guard) -> " | DLV dd/mm: diterima <who>" in nota_staff.
+export function successPatch(r: { type_payment?: string | null; kurier?: string | null; date_payment?: string | null; nota_staff?: string | null },
+  date: string, who: string): Record<string, any> {
+  const patch: Record<string, any> = { delivery_status: "Success", seo: "Successful Delivery", seos: "Successful Delivery" };
+  const isCod = r.type_payment === "COD" || /COD/i.test(r.kurier || "");
+  if (isCod && !r.date_payment) { patch.date_payment = date; patch.cod_remit_manual = true; }
+  const w = (who || "").trim();
+  if (w && !/^penerima sendiri$/i.test(w)) patch.nota_staff = `${r.nota_staff || ""} | DLV ${date.slice(8, 10)}/${date.slice(5, 7)}: diterima ${w}`;
+  return patch;
+}
+
+// A Return order is read until J&T's final event (Susu Ajwa #1): "Returned" = back at the sender. A Delivered
+// with no "Returned" is never changed automatically — returned to the owner to check (Logistic → Return has
+// "Successful Delivery" for a parcel the customer did take).
+export function returnWatch(ev: Ev[]): { final: "Returned" | "Delivered" | null; note?: string } {
+  const old = [...ev].reverse();
+  const i = old.findIndex((e) => /^Return/i.test(e.s));
+  const after = i < 0 ? old : old.slice(i);
+  const end = after.find((e) => /^Returned/i.test(e.s) || /^Delivered/i.test(e.s));
+  if (!end) return { final: null };
+  if (/^Returned/i.test(end.s)) return { final: "Returned" };
+  return { final: "Delivered", note: `${end.s} @ ${dp(end.l)} (${ddmm(end.ts)})` };
+}
+
+// Newest J&T event time (ISO) — the 23:20 report flags parcels with no new event for days (Susu Ajwa #4).
+export function lastEvAt(ev: Ev[]): string | null {
+  if (!ev.length) return null;
+  return new Date(Math.max(...ev.map((e) => e.ts)) * 1000).toISOString();
+}
