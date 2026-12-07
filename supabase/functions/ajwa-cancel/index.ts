@@ -58,7 +58,8 @@ serve(async (req) => {
     if (!r) return reply({ ok: false, message: "Order tidak dijumpai." });
     const { data: bun } = await admin.from("logistic_bundles").select("name").eq("id", r.bundle_id).maybeSingle();
     if (!/ajwa/i.test(String(bun?.name || ""))) return reply({ ok: false, message: "Cancel ini hanya untuk order AJWA." });
-    if (r.delivery_status !== "Pending") return reply({ ok: false, message: "Hanya order Pending boleh di-cancel." });
+    // The cron-secret probe is read-only (dry), so it may also check a Shipped untracked order end to end.
+    if (r.delivery_status !== "Pending" && !(cron && r.delivery_status === "Shipped")) return reply({ ok: false, message: "Hanya order Pending boleh di-cancel." });
     if (String(r.tracking_number || "").trim()) return reply({ ok: false, message: `Order ini sudah ada tracking ${r.tracking_number} — tidak boleh cancel.` });
     if (String(r.bizapp_order_id || "").startsWith("LOCK:")) return reply({ ok: false, message: "Order ini sedang di-key in Bizapp oleh automation. Cuba lagi selepas 5 minit." });
     const bizId = cancelTarget(r);
