@@ -11,7 +11,7 @@ export async function bz(api: string, body: Record<string, string>, timeoutMs = 
     headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8", "x-requested-with": "XMLHttpRequest" },
     body: new URLSearchParams(body).toString(), signal: AbortSignal.timeout(timeoutMs),
   });
-  const t = (await r.text()).replace(/^﻿/, "").trim();
+  const t = (await r.text()).replace(/^\uFEFF/, "").trim();
   if (!r.ok) throw new Error(`${api} HTTP ${r.status}`);
   if (t === "" || t === '""') return [];
   try { return JSON.parse(t); } catch { return { __raw: t.slice(0, 300) }; }
