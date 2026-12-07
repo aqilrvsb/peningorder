@@ -76,6 +76,11 @@ serve(async (req) => {
   // Live only with ajwa_live AND a report number: an unclear save must reach the owner (final review #6).
   const dry = url.searchParams.get("dry") === "1" || conf.ajwa_live !== true || !String(conf.notify_phone || "").trim();
   const run = crypto.randomUUID().slice(0, 8);
+  // Reprocess button (owner 07/12, via ajwa-cancel): ?only=<order id> keys in that one released order now —
+  // no tracking checks, no report lists; same key-in path (LOCK, no dupe checks for a re-key, snapshot, Shipped).
+  const onlyQ = url.searchParams.get("only") || "";
+  const only = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(onlyQ) ? onlyQ : "";
+  if (onlyQ && !only) return json(400, { error: "only: bukan id order" });
 
   const out = { run, dry, keyed: [] as any[], held: [] as any[], tracking: [] as any[], changed: [] as any[], locked: [] as any[], flags: [] as any[], pospada: [] as any[], errors: [] as string[],
     oldBz: [] as any[] }; // Bizapp orders the owner cancelled / replaced (Cancel button, re-key): HQ status
@@ -115,7 +120,7 @@ serve(async (req) => {
     }
 
     // ---- A5: tracking for keyed orders --------------------------------------------------
-    const { data: keyedRows, error: kErr } = await admin.from("customer_purchases").select(COLS)
+    const { data: keyedRows, error: kErr } = only ? { data: [] as any[], error: null } : await admin.from("customer_purchases").select(COLS)
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).in("delivery_status", ["Pending", "Shipped"])
       .or("bizapp_order_id.not.is.null,seos.ilike.Dah key in Bizapp*").limit(1000);
     if (kErr) throw kErr;
@@ -129,18 +134,19 @@ serve(async (req) => {
       try {
         const hit = (await doneBy(bizId)).find((x) => String(x.id) === bizId);
         // CBS = HQ cancelled it (Susu Ajwa). Recorded once and reported for the owner's decision — never the
-        // "bukan format J&T" flag. The order is NOT re-keyed by itself: the owner clears Parcel Status for that.
+        // "bukan format J&T" flag. The order is NOT re-keyed by itself: the owner presses Reprocess for that.
+        // bizapp_order_id keeps the id (an order keyed by hand had it only in seos, which is rewritten here).
         if (hit && /^cbs$/i.test(String(hit.trackingno || "").trim())) {
           const asked = k.cancel?.biz === bizId;
           if (!dry) {
             const { error } = await admin.from("customer_purchases").update({
-              seos: `Bizapp #${bizId} dibatalkan HQ`,
+              seos: `Bizapp #${bizId} dibatalkan HQ`, bizapp_order_id: bizId,
               bizapp_keyin: { ...k, cancel: { ...(asked ? k.cancel : { biz: bizId, by: "HQ" }), done_at: new Date().toISOString() } },
             }).eq("id", r.id).eq("owner_user_id", OWNER).or('tracking_number.is.null,tracking_number.eq.""');
             if (error) throw error;
           }
           out.oldBz.push({ ...brief(r), bizId, once: true, why: `Bizapp #${bizId} dibatalkan HQ${asked ? " (Cancel)" : " — TANPA diminta"}; order masih ${r.delivery_status}` +
-            ` — kosongkan Parcel Status untuk key in semula, atau batalkan order` });
+            ` — tekan Reprocess untuk key in semula, atau batalkan order` });
           continue;
         }
         if (k.cancel?.biz === bizId && !String(hit?.trackingno || "").trim()) {
@@ -162,9 +168,9 @@ serve(async (req) => {
       } catch (e) { out.errors.push(`A5 ${r.id_sale}: ${err(e)}`); }
     }
 
-    // Re-keyed orders (owner cleared Parcel Status): watch the OLD Bizapp order until HQ cancels it (CBS) —
+    // Re-keyed orders (Reprocess button): watch the OLD Bizapp order until HQ cancels it (CBS) —
     // Susu Ajwa rule B, listed in the daily report until then. If HQ ships it anyway, reported once (2 parcels).
-    const { data: rekeyed, error: rkErr } = await admin.from("customer_purchases").select(COLS)
+    const { data: rekeyed, error: rkErr } = only ? { data: [] as any[], error: null } : await admin.from("customer_purchases").select(COLS)
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).not("bizapp_keyin->>rekey_of", "is", null)
       .is("bizapp_keyin->>rekey_done", null).not("bizapp_order_id", "is", null).limit(200);
     if (rkErr) throw rkErr;
@@ -201,9 +207,11 @@ serve(async (req) => {
     }
 
     // ---- A2-A4: key in pending orders ----------------------------------------------------
-    const { data: cands, error: cErr } = await admin.from("customer_purchases").select(COLS)
+    let cq = admin.from("customer_purchases").select(COLS)
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).eq("delivery_status", "Pending")
-      .is("pospada_date", null).is("bizapp_order_id", null).order("created_at", { ascending: true }).limit(200);
+      .is("pospada_date", null).is("bizapp_order_id", null);
+    if (only) cq = cq.eq("id", only);
+    const { data: cands, error: cErr } = await cq.order("created_at", { ascending: true }).limit(200);
     if (cErr) throw cErr;
     const queue = (cands || []).filter((r: any) => !String(r.tracking_number || "").trim() && !/Dah key in Bizapp #/i.test(r.seos || ""));
 
@@ -245,7 +253,7 @@ serve(async (req) => {
     let keyedCount = 0;
     for (const r of queue) {
       const b = brief(r);
-      // Owner 2026-12-07: a released order (parcel status cleared in Logistic) is keyed in again as a NEW Bizapp
+      // Owner 2026-12-07: a released order (Reprocess button in Logistic) is keyed in again as a NEW Bizapp
       // order: no GANTI hold and no duplicate checks (PeningOrder or Bizapp). The data checks below still apply.
       const rk = rekeyOf(r);
       const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why: rk ? `Key in semula (ganti #${rk}): ${why}` : why, ...extra });
@@ -375,13 +383,13 @@ serve(async (req) => {
     }
 
     // Pospada bookings whose date has come (runbook: list them; Process turns them into a normal order).
-    const { data: due } = await admin.from("customer_purchases").select("id_sale,pospada_date,tracking_number")
+    const { data: due } = only ? { data: [] as any[] } : await admin.from("customer_purchases").select("id_sale,pospada_date,tracking_number")
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).eq("delivery_status", "Pending")
       .not("pospada_date", "is", null).lte("pospada_date", todayYmd()).order("pospada_date").limit(50);
     out.pospada = (due || []).filter((d: any) => !String(d.tracking_number || "").trim()).map((d: any) => ({ sale: d.id_sale, date: d.pospada_date }));
 
     // Older unclear saves stay listed until the owner resolves them.
-    const { data: locks } = await admin.from("customer_purchases").select("id_sale,name_customer,marketer_id_staff,bizapp_order_id")
+    const { data: locks } = only ? { data: [] as any[] } : await admin.from("customer_purchases").select("id_sale,name_customer,marketer_id_staff,bizapp_order_id")
       .eq("owner_user_id", OWNER).like("bizapp_order_id", "LOCK:%").limit(50);
     for (const l of locks || []) if (!out.locked.some((x: any) => x.sale === l.id_sale)) out.locked.push({ ...brief(l), why: `Mungkin SUDAH di-key in (${l.bizapp_order_id}) — semak Bizapp ikut no telefon SEBELUM key in manual` });
 
@@ -399,7 +407,7 @@ serve(async (req) => {
   const alert = ajwaAlert({ at: `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`, dry, changed: out.changed, locked: news.locked, held: news.held, flags: news.flags, errors: out.errors }, names);
   report = [keyedMsg, alert].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
-  await admin.from("ops_automation_log").insert({ job: "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
+  await admin.from("ops_automation_log").insert({ job: only ? "ajwa-keyin-reprocess" : "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
   const sent = keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false;
   console.log("ajwa-keyin", JSON.stringify({ run, dry, keyed: out.keyed.length, held: out.held.length, tracking: out.tracking.length, errors: out.errors.length }));
   return json(out.errors.length && !out.keyed.length && !out.tracking.length ? 500 : 200, { ...summary, report, sent });

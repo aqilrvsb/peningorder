@@ -427,8 +427,8 @@ test('poDupes: PeningOrder 7 days -> same pack holds; other pack is a repeat; sa
   assert.equal(poDupes('60199000009', [k('ON-06', [A], { susu: 4, coco: 0 }, '2026-12-05T00:00:00Z')], mine, now).hold, null);
 });
 
-// Owner 2026-12-07: clearing an AJWA order's parcel status in Logistic → Pending = key it into Bizapp again as a NEW
-// order. The UI releases the order (bizapp_order_id cleared) and keeps the old Bizapp id in bizapp_keyin.rekey_of.
+// Owner 2026-12-07: the Reprocess button on an AJWA order in Logistic → Pending = key it into Bizapp again as a NEW
+// order. ajwa-cancel releases the order (bizapp_order_id cleared) and keeps the old Bizapp id in bizapp_keyin.rekey_of.
 test('rekeyOf: only a released order (no bizapp_order_id) carrying rekey_of is a re-key', () => {
   assert.equal(rekeyOf({ bizapp_order_id: null, bizapp_keyin: { rekey_of: '151000001', price: 150 } }), '151000001');
   assert.equal(rekeyOf({ bizapp_order_id: '', bizapp_keyin: { rekey_of: 151000001 } }), '151000001');
@@ -548,4 +548,33 @@ test('batalForm: refuses another order, another agent, or details with a missing
   assert.ok('error' in batalForm(d, '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
   assert.ok('error' in batalForm(details({ customername: '' }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
   assert.ok('error' in batalForm(details({ productid3: undefined }), '151000001', NOTE, 'BATAL - JANGAN PROSES', 'T'));
+});
+
+// ---- Owner 07/12: Reprocess button (Logistic > Pending, AJWA, no tracking) = key in a NEW Bizapp order now ----
+import { reprocessStep, releaseForRekey } from './logic.ts';
+test('reprocessStep: old order shipped -> stop (tracking written, no reprocess)', () => {
+  assert.deepEqual(reprocessStep({ state: 'tracked', trk: '632200000001' }, false), { stop: 'tracked' });
+});
+test('reprocessStep: HQ already cancelled the old order -> key in the new one', () => {
+  assert.deepEqual(reprocessStep({ state: 'cancelled' }, false), { go: 'key' });
+});
+test('reprocessStep: old order still pending -> BATAL note on it first, unless already noted', () => {
+  assert.deepEqual(reprocessStep({ state: 'pending' }, false), { go: 'note' });
+  assert.deepEqual(reprocessStep({ state: 'pending' }, true), { go: 'key' });
+});
+test('reprocessStep: unclear old order -> stop with the reason', () => {
+  assert.deepEqual(reprocessStep({ state: 'other', why: 'bukan format J&T' }, false), { stop: 'bukan format J&T' });
+  const m = reprocessStep({ state: 'missing' }, false);
+  assert.ok('stop' in m && /tidak dijumpai/.test(m.stop));
+});
+test('releaseForRekey: clears the Bizapp id + tracking, keeps the old id for the key-in (no dupe checks)', () => {
+  const p = releaseForRekey({ price: 150, jenis: 'CODK', change_reported: 'x' }, '151000001', '2026-12-07T10:00:00.000Z', { biz: '151000001', at: 'A', by: 'u', note: true });
+  assert.deepEqual(p, {
+    bizapp_order_id: null, tracking_number: '', seos: 'REPROCESS — key in semula (ganti #151000001)',
+    bizapp_keyin: { price: 150, jenis: 'CODK', change_reported: 'x', rekey_of: '151000001', rekey_at: '2026-12-07T10:00:00.000Z', cancel: { biz: '151000001', at: 'A', by: 'u', note: true } },
+  });
+  assert.equal(rekeyOf(p), '151000001');
+  assert.equal(cancelTarget(p), '151000001');
+  const q = releaseForRekey(null, '151000002', 'T', undefined);
+  assert.deepEqual(q.bizapp_keyin, { rekey_of: '151000002', rekey_at: 'T' });
 });

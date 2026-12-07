@@ -237,9 +237,9 @@ export function poDupes(phone: string, keyed: PoKeyed[], mine: Pack & { address:
   return { hold, repeat: hold ? [] : recent };
 }
 
-// Owner 2026-12-07: clearing an AJWA order's parcel status in Logistic → Pending = key it into Bizapp again as a NEW
-// order, with no duplicate checks (the owner already had HQ cancel the old one). The UI releases the order
-// (bizapp_order_id cleared) and keeps the old Bizapp id in bizapp_keyin.rekey_of (src/lib/parcelStatus.ts).
+// Owner 2026-12-07: the Reprocess button on an AJWA order in Logistic → Pending = key it into Bizapp again as a NEW
+// order, with no duplicate checks. ajwa-cancel releases the order (releaseForRekey: bizapp_order_id cleared, the
+// old Bizapp id kept in bizapp_keyin.rekey_of) and runs ajwa-keyin?only=<order> at once.
 export function rekeyOf(r: { bizapp_order_id?: string | null; bizapp_keyin?: { rekey_of?: unknown } | null }): string {
   if (r.bizapp_order_id) return '';
   const v = r.bizapp_keyin?.rekey_of;
@@ -272,6 +272,28 @@ export function cancelTarget(r: { bizapp_order_id?: string | null; seos?: string
   const m = /Dah key in Bizapp #(\d+)/i.exec(String(r.seos || ''));
   if (m) return m[1];
   return rekeyOf(r);
+}
+
+// ---- Owner 07/12: Reprocess button (Logistic > Pending, AJWA, no tracking) -------------------------------
+// Reprocess = key in a NEW Bizapp order now and put its id on this order; the automation takes over (tracking).
+// The old Bizapp order is read fresh first: shipped -> no reprocess (tracking written); still pending -> the
+// same "BATAL - JANGAN PROSES" note as Cancel first, so HQ never ships both; HQ-cancelled (CBS) -> key in.
+export function reprocessStep(st: BzState, alreadyNoted: boolean): { go: 'key' | 'note' } | { stop: string } {
+  if (st.state === 'tracked') return { stop: 'tracked' };
+  if (st.state === 'cancelled') return { go: 'key' };
+  if (st.state === 'pending') return { go: alreadyNoted ? 'key' : 'note' };
+  if (st.state === 'other') return { stop: st.why };
+  return { stop: 'Order Bizapp lama tidak dijumpai dalam senarai pending atau selesai — semak Bizapp' };
+}
+
+// The order released for the key-in (rekeyOf): no Bizapp id / tracking, the old id kept in bizapp_keyin.
+export function releaseForRekey(k: Record<string, unknown> | null | undefined, old: string, nowIso: string, cancel: unknown) {
+  return {
+    bizapp_order_id: null as string | null,
+    tracking_number: '',
+    seos: `REPROCESS — key in semula (ganti #${old})`,
+    bizapp_keyin: { ...(k || {}), rekey_of: old, rekey_at: nowIso, ...(cancel ? { cancel } : {}) },
+  };
 }
 
 // ---- Cancel = "BATAL - JANGAN PROSES" note on the untracked Bizapp order --------------------------
