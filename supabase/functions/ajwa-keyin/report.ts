@@ -232,8 +232,47 @@ export function brandDay(rows: DayRow[], today: string, startMs: number): Omit<B
 
 const rmc = (n: number) => `RM${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export function buildSummary(date: string, a: BrandDay, k: BrandDay): string {
+export type Action = { sale: string; why: string };
+
+// Owner 09/12: the summary ends with ONE "Perlu tindakan" line (count + orders) taken from the full report,
+// so stuck cases are not missed. Only what needs the owner / a person: not ordinary 1-2x failed calls
+// (staff-alerts send those to the marketer). One entry per order, first reason wins.
+export function actionItems(d: DailyData): Action[] {
+  const out: Action[] = [];
+  const seen = new Set<string>();
+  const add = (sale: string, why: string) => { if (sale && !seen.has(sale)) { seen.add(sale); out.push({ sale, why }); } };
+  const errs = errorLines(d.errors || []).length;
+  if (errs) add('Ralat automation', `${errs} jenis`);
+  for (const x of [...d.changed, ...d.locked, ...d.holds]) add(x.sale, 'hold');
+  for (const x of d.returns.filter((r) => r.cash)) add(x.sale, 'CASH return');
+  for (const x of d.bzChanged || []) add(x.sale, 'Bizapp berubah selepas tracking');
+  for (const x of d.returnDelivered || []) add(x.sale, 'Return tapi J&T Delivered');
+  for (const x of d.jntStale || []) add(x.sale, 'J&T tak dapat disemak');
+  for (const c of [...d.call].sort((p, q) => q.fails - p.fails)) if (c.fails >= 3) add(c.sale, `gagal ${c.fails}x`);
+  for (const x of d.hq) add(x.sale, 'isu HQ/J&T');
+  for (const o of d.orphans || []) add(o.trk, 'parcel Bizapp tiada order');
+  for (const p of d.pospada) if (p.overdue) add(p.sale, 'Pospada lewat');
+  if (!d.k) { add('Sheet KAUSSAR', 'tiada run'); return out; }
+  for (const c of d.k.call) {
+    const n = Number((/Gagal hantar (\d+)x/i.exec(c.J) || [])[1] || 0);
+    if (n >= 3) add(c.sale, `gagal ${n}x`);
+  }
+  if (d.k.box && !d.k.box.ok) add('Sheet KAUSSAR', 'kotak tak sama');
+  for (const t of d.k.orphans || []) add(t, 'baris sheet tiada order');
+  return out;
+}
+
+// actions: the list above; null = the full report failed, so it could not be worked out; omitted = no line.
+export function buildSummary(date: string, a: BrandDay, k: BrandDay, actions?: Action[] | null): string {
   const block = (name: string, keyLabel: string, b: BrandDay) => [`*${name}*`, `Total Sales: ${rmc(b.sales)} (${b.orders} order)`,
     `${keyLabel}: ${b.keyIn}`, `Total Success: ${b.success}`, `Total Problem Order: ${b.problem}`, `Total Return: ${b.ret}`];
-  return [`📊 *Ringkasan hari ini* ${date}`, '', ...block('AJWA', 'Total Key In Order', a), '', ...block('AL KAUSSAR', 'Total Key In Sheet', k)].join('\n');
+  const L = [`📊 *Ringkasan hari ini* ${date}`, '', ...block('AJWA', 'Total Key In Order', a), '', ...block('AL KAUSSAR', 'Total Key In Sheet', k)];
+  if (actions === null) L.push('', '⚠️ Perlu tindakan: tak dapat dikira (laporan penuh gagal) — semak log');
+  else if (actions && !actions.length) L.push('', '✅ Perlu tindakan: 0');
+  else if (actions) {
+    const shown = actions.slice(0, 6).map((x) => `${x.sale} ${x.why}`);
+    if (actions.length > 6) shown.push(`+${actions.length - 6} lagi`);
+    L.push('', `⚠️ *Perlu tindakan: ${actions.length}* — ${shown.join(' · ')}`);
+  }
+  return L.join('\n');
 }

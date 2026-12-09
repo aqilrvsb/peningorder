@@ -21,7 +21,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, type BrandDay, type DailyData } from "./report.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, type Action, type BrandDay, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 // Orphan USERAJWA parcels already known (Susu Ajwa 07/12): ON-00002892's old wrong-COD parcel, Returned 24/11.
@@ -103,12 +103,16 @@ serve(async (req) => {
       const dryD = url.searchParams.get("dry") === "1";
       try {
         const day = await runSummary(admin, bundleIds);
-        const text = buildSummary(day.date, day.a, day.k);
-        let rep = "", shipped: string[] = [], fullErr = "";
-        try { ({ report: rep, shipped } = await runDaily(admin, bname, bundleIds)); } catch (e) { fullErr = err(e); }
+        let rep = "", shipped: string[] = [], fullErr = "", actions: Action[] | null = null;
+        try {
+          const full = await runDaily(admin, bname, bundleIds);
+          ({ report: rep, shipped } = full);
+          actions = actionItems(full.d); // owner 09/12: one "Perlu tindakan" line from the full report
+        } catch (e) { fullErr = err(e); }
+        const text = buildSummary(day.date, day.a, day.k, actions);
         // Send first, then log WITH the result, so the log proves the owner got it (audit 09/12).
         const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, text);
-        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { sent: sentD, sent_text: text, day, report: rep, shipped, ...(fullErr ? { full_error: fullErr } : {}) } });
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { sent: sentD, sent_text: text, day, actions, report: rep, shipped, ...(fullErr ? { full_error: fullErr } : {}) } });
         return json(200, { daily: true, dry: dryD, sent: sentD, report: text, full: rep, ...(fullErr ? { full_error: fullErr } : {}) });
       } catch (e) {
         // The owner no longer gets per-run error alerts, so a failed daily must not be silent. Logged under its own
@@ -533,7 +537,7 @@ async function runSummary(admin: any, ajwaIds: string[]): Promise<{ date: string
 // ---- Full daily report (logged only since 07/12; built after the last run of the day) ---------------
 // customer_purchases has no delivered timestamp (and updated_at is not maintained), so each daily report
 // saves the AJWA sales that were Shipped; the next one lists those now Success. Returns use date_return.
-async function runDaily(admin: any, bname: Map<string, string>, bundleIds: string[]): Promise<{ report: string; shipped: string[] }> {
+async function runDaily(admin: any, bname: Map<string, string>, bundleIds: string[]): Promise<{ report: string; shipped: string[]; d: DailyData }> {
   const { data: last } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "ajwa-kaussar-daily").eq("dry", false)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   const since = last?.created_at || new Date(Date.now() - 24 * 3600_000).toISOString();
@@ -664,7 +668,7 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   if (cd && Date.parse(cd) > nowMs) d.jntCooldown = myt(cd);
   const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...d.jntStale, ...(d.returnDelivered || []), ...(d.bzChanged || []), ...(d.k?.call || [])].map((x: any) => x.staff);
   d.names = Object.fromEntries(await staffNames(admin, ids));
-  return { report: buildDaily(d), shipped: shipped.map((r: any) => r.id_sale) };
+  return { report: buildDaily(d), shipped: shipped.map((r: any) => r.id_sale), d };
 }
 
 // PeningBot gateway (HTTP is always 200; success is body.status). PeningOrder's active admin_device.

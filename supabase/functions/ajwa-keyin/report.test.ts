@@ -1,7 +1,7 @@
 // Report helpers (Susu Ajwa report cadence + Part C checklist). Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, stuckWhy, brandDay, buildSummary, type DailyData } from './report.ts';
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, errorLines, jntStale, stuckWhy, brandDay, buildSummary, actionItems, type DailyData } from './report.ts';
 
 test('ajwaSeos: failed attempts are a call, with the count', () => {
   const s = ajwaSeos('J&T: Failed delivery attempt 2x: Customer not at home (03/12, 04/12) - DP KOTA X');
@@ -284,4 +284,56 @@ test('buildSummary: the five lines per brand the owner asked for, nothing else',
     'Total Problem Order: 0',
     'Total Return: 1',
   ].join('\n'));
+});
+
+// Owner 09/12 ("boleh"): one "Perlu tindakan" line in the summary so stuck cases are not missed.
+const w0 = (sale: string) => ({ sale, nama: 'NAMA UJIAN', staff: 'S1' });
+test('actionItems: what the owner must act on, one entry per order', () => {
+  const d = base();
+  d.call = [
+    { ...w0('ON-1'), phone: '60100000001', trk: '630000000001', cod: 150, text: 'Penerima enggan membayar', fails: 8, today: false },
+    { ...w0('ON-2'), phone: '60100000002', trk: '630000000002', cod: 150, text: 'Tiada orang', fails: 2, today: false }, // normal, staff-alerts
+  ];
+  d.pospada = [
+    { sale: 'ON-3', nama: 'X', date: '2026-11-15', overdue: true, isNew: false },
+    { sale: 'ON-4', nama: 'X', date: '2026-12-25', overdue: false, isNew: true },
+  ];
+  d.holds = [{ ...w0('ON-5'), why: 'GANTI — key in manual' }];
+  d.returns = [{ ...w0('ON-6'), trk: '630000000006', why: 'RTS', cash: true }, { ...w0('ON-7'), trk: '630000000007', why: 'RTS', cash: false }];
+  d.hq = [{ ...w0('ON-8'), trk: '', bizId: '151000008', why: 'tracking HQ belum keluar lebih 2 hari' }];
+  d.jntStale = [{ ...w0('ON-9'), trk: '630000000009', last: '' }];
+  d.errors = [{ job: 'AJWA', at: '08/12 12:00', msg: 'Bizapp login gagal' }];
+  d.k = { at: '08/12 18:01', call: [
+      { ...w0('ON-10'), phone: '60100000010', trk: '630000000010', cod: 199, J: 'Gagal hantar 3x: Penerima tiada (06/12, 07/12, 08/12) - DP X' },
+      { ...w0('ON-11'), phone: '60100000011', trk: '630000000011', cod: 199, J: 'Gagal hantar 1x: Penerima tiada (08/12) - DP X' },
+    ], remits: [], delivered: 0, newRows: 0, transit: 0, tunggu: { n: 0, rm: 0 },
+    box: { ok: false, total: 1, collection: 1, returned: 0, remaining: 0, customers: 1 }, orphans: ['630000000012'] };
+  assert.deepEqual(actionItems(d), [
+    { sale: 'Ralat automation', why: '1 jenis' },
+    { sale: 'ON-5', why: 'hold' },
+    { sale: 'ON-6', why: 'CASH return' },
+    { sale: 'ON-9', why: 'J&T tak dapat disemak' },
+    { sale: 'ON-1', why: 'gagal 8x' },
+    { sale: 'ON-8', why: 'isu HQ/J&T' },
+    { sale: 'ON-3', why: 'Pospada lewat' },
+    { sale: 'ON-10', why: 'gagal 3x' },
+    { sale: 'Sheet KAUSSAR', why: 'kotak tak sama' },
+    { sale: '630000000012', why: 'baris sheet tiada order' },
+  ]);
+});
+
+test('actionItems: nothing stuck = empty; a missing KAUSSAR run is an item', () => {
+  assert.deepEqual(actionItems({ ...base(), k: { at: '', call: [], remits: [], delivered: 0, newRows: 0, transit: 0, tunggu: { n: 0, rm: 0 }, box: null } }), []);
+  assert.deepEqual(actionItems(base()), [{ sale: 'Sheet KAUSSAR', why: 'tiada run' }]);
+});
+
+test('buildSummary: Perlu tindakan line — count + orders, capped, 0, or not computable', () => {
+  const z = { sales: 0, orders: 0, keyIn: 0, success: 0, problem: 0, ret: 0 };
+  const last = (acts: { sale: string; why: string }[] | null) => buildSummary('09/12', z, z, acts).split('\n').slice(-2);
+  assert.deepEqual(last([{ sale: 'ON-1', why: 'gagal 8x' }, { sale: 'ON-3', why: 'Pospada lewat' }]),
+    ['', '⚠️ *Perlu tindakan: 2* — ON-1 gagal 8x · ON-3 Pospada lewat']);
+  assert.deepEqual(last([]), ['', '✅ Perlu tindakan: 0']);
+  const many = Array.from({ length: 8 }, (_, i) => ({ sale: `ON-${i + 1}`, why: 'hold' }));
+  assert.equal(last(many)[1], '⚠️ *Perlu tindakan: 8* — ON-1 hold · ON-2 hold · ON-3 hold · ON-4 hold · ON-5 hold · ON-6 hold · +2 lagi');
+  assert.deepEqual(last(null), ['', '⚠️ Perlu tindakan: tak dapat dikira (laporan penuh gagal) — semak log']);
 });
