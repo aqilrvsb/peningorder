@@ -106,15 +106,16 @@ serve(async (req) => {
         const text = buildSummary(day.date, day.a, day.k);
         let rep = "", shipped: string[] = [], fullErr = "";
         try { ({ report: rep, shipped } = await runDaily(admin, bname, bundleIds)); } catch (e) { fullErr = err(e); }
-        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { sent_text: text, day, report: rep, shipped, ...(fullErr ? { full_error: fullErr } : {}) } });
+        // Send first, then log WITH the result, so the log proves the owner got it (audit 09/12).
         const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, text);
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily", dry: dryD, summary: { sent: sentD, sent_text: text, day, report: rep, shipped, ...(fullErr ? { full_error: fullErr } : {}) } });
         return json(200, { daily: true, dry: dryD, sent: sentD, report: text, full: rep, ...(fullErr ? { full_error: fullErr } : {}) });
       } catch (e) {
         // The owner no longer gets per-run error alerts, so a failed daily must not be silent. Logged under its own
         // job so the next daily's "since" still starts at the last good report and covers the missed day.
         const rep = `📋 *Laporan harian AJWA + AL KAUSSAR* gagal dibina\n❗ ${err(e)} — semak ajwa-keyin?daily=1`;
-        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily-failed", dry: dryD, summary: { report: rep } });
         const sentD = dryD ? false : await sendWa(admin, conf.notify_phone, rep);
+        await admin.from("ops_automation_log").insert({ job: "ajwa-kaussar-daily-failed", dry: dryD, summary: { sent: sentD, report: rep } });
         return json(500, { daily: true, dry: dryD, sent: sentD, report: rep });
       }
     }
@@ -453,8 +454,9 @@ serve(async (req) => {
   const alert = ajwaAlert({ at: `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`, dry, changed: out.changed, locked: news.locked, held: news.held, flags: news.flags, errors: out.errors }, names);
   report = [keyedMsg, alert].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
-  await admin.from("ops_automation_log").insert({ job: only ? "ajwa-keyin-reprocess" : "ajwa-keyin", dry, summary: { ...summary, report, news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
+  // Send first, then log WITH the result (audit 09/12: the log must show whether the owner got it).
   const sent = keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false;
+  await admin.from("ops_automation_log").insert({ job: only ? "ajwa-keyin-reprocess" : "ajwa-keyin", dry, summary: { ...summary, report, sent, ...(keyedMsg && !sent ? { wa_failed: true } : {}), news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
   console.log("ajwa-keyin", JSON.stringify({ run, dry, keyed: out.keyed.length, held: out.held.length, tracking: out.tracking.length, errors: out.errors.length }));
   return json(out.errors.length && !out.keyed.length && !out.tracking.length ? 500 : 200, { ...summary, report, sent });
 });

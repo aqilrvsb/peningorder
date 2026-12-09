@@ -229,13 +229,14 @@ serve(async (req) => {
 
   // Owner's WhatsApp per run (2026-12-06, owner: "bila masuk new order update dekat sheet... saya xnk recent
   // perubahan tu"): ONLY the new rows added (logic.ts sheetUpdateMessage). The errors / box-mismatch alarm is
-  // logged, not sent; status changes, remits and the box are in the 23:20 daily report.
+  // logged, not sent; status changes, remits and the box are in the daily full report (logged only since 07/12).
   const update = dry || target ? null : sheetUpdateMessage(out.appended);
   const alarm = out.errors.length || (out.box && !out.box.ok) ? await buildReport(admin, out) : null;
   report = [update, alarm].filter(Boolean).join("\n\n");
   const summary = { ...out, ms: Date.now() - startedAt };
-  await admin.from("ops_automation_log").insert({ job: "kaussar-sheet-sync", dry, summary: { ...summary, report } });
+  // Send first, then log WITH the result (audit 09/12: the log must show whether the owner got it).
   const sent = update ? await sendWa(admin, conf.notify_phone, update) : false;
+  await admin.from("ops_automation_log").insert({ job: "kaussar-sheet-sync", dry, summary: { ...summary, report, sent, ...(update && !sent ? { wa_failed: true } : {}) } });
   console.log("kaussar-sheet-sync", JSON.stringify({ dry, target: out.target, appended: out.appended.length, patched: out.patched.length, errors: out.errors.length }));
   return json(out.errors.length && !out.appended.length && !out.patched.length ? 500 : 200, { ...summary, report, sent });
 });
