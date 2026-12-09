@@ -835,7 +835,8 @@ const AccountSalary: React.FC = () => {
       cols.push(
         { key: 'possales', label: 'Total Sales Pospada', align: 'right', headClass: 'text-cyan-600 dark:text-cyan-400', cell: (r) => <span className="text-cyan-600 dark:text-cyan-400">{fmtRM(r.pospadaSales ?? 0)}</span>, total: <span className="text-cyan-600 dark:text-cyan-400">{fmtRM(totals.pospadaSales)}</span> },
         { key: 'combsales', label: 'Combine Total Sales', align: 'right', headClass: 'text-foreground', cell: (r) => <span className="font-semibold">{fmtRM(combinedSales(r))}</span>, total: fmtRM(totals.allSales + totals.pospadaSales) },
-        { key: 'combcomm', label: 'Commission Combine Nett Sales', align: 'right', headClass: 'text-cyan-700 dark:text-cyan-300 font-semibold', cell: (r) => <span className="font-bold text-cyan-700 dark:text-cyan-300">{fmtRM(r.commissionCombined ?? 0)}</span>, total: <span className="font-bold text-cyan-700 dark:text-cyan-300">{fmtRM(totals.commissionCombined)}</span> },
+        // HQ allowance added here too, shown the same way as Commission Collection (owner 2026-12-09, Badrul).
+        { key: 'combcomm', label: 'Commission Combine Nett Sales', align: 'right', headClass: 'text-cyan-700 dark:text-cyan-300 font-semibold', cell: (r) => <span className="font-bold text-cyan-700 dark:text-cyan-300">{withAllow(r.commissionCombined ?? 0, allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>, total: <span className="font-bold text-cyan-700 dark:text-cyan-300">{withAllow(totals.commissionCombined, allowanceTotal, 'Elaun HQ')}</span> },
       );
     }
     // Profit sharing: no "Baki Profit" column (owner hid it 2026-10-24).
