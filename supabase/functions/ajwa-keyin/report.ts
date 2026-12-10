@@ -57,6 +57,7 @@ export type DailyData = {
     orphans?: string[]; // sheet rows whose tracking has no live (non-cancelled) order
   };
   errors?: RunErr[]; // automation errors since the last daily (no longer WhatsApped per run)
+  openErrors?: RunErr[]; // only those the latest AJWA / KAUSSAR run still had (a retry may have fixed the rest)
   // jnt-track-sync (Susu Ajwa 07/12): Shipped AJWA parcels tracking.my has not read for > 12 h, and its cooldown.
   jntStale?: (Who & { trk: string; last: string })[];
   jntCooldown?: string;
@@ -241,7 +242,7 @@ export function actionItems(d: DailyData): Action[] {
   const out: Action[] = [];
   const seen = new Set<string>();
   const add = (sale: string, why: string) => { if (sale && !seen.has(sale)) { seen.add(sale); out.push({ sale, why }); } };
-  const errs = errorLines(d.errors || []).length;
+  const errs = errorLines(d.openErrors ?? d.errors ?? []).length; // open = still failing in the latest run
   if (errs) add('Ralat automation', `${errs} jenis`);
   for (const x of [...d.changed, ...d.locked, ...d.holds]) add(x.sale, 'hold');
   for (const x of d.returns.filter((r) => r.cash)) add(x.sale, 'CASH return');

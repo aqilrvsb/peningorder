@@ -182,3 +182,10 @@ const NL = String.fromCharCode(10);
 export function sheetReady(status: string | null | undefined): boolean {
   return status === 'Shipped' || status === 'Success' || status === 'Return';
 }
+
+// Owner 10/12 (away a week): the retry cron (20 and 40 min after each slot) re-runs only when the latest
+// live run failed (e.g. the Google Sheet proxy timed out) or no live run happened in the last 3 h.
+export function retryNeeded(last: { created_at: string; summary?: { errors?: unknown[] } | null } | null, nowMs: number): boolean {
+  if (!last || nowMs - Date.parse(last.created_at) > 3 * 36e5) return true;
+  return (last.summary?.errors || []).length > 0;
+}

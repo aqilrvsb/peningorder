@@ -620,7 +620,7 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
     d.tracking.push(...(l.summary?.tracking || []));
     d.changed.push(...(l.summary?.changed || []).map((x: any) => ({ ...x, why: `mix/harga berubah selepas key-in #${x.bizId}: ${x.was} → ${x.now}` })));
   }
-  const { data: aLast } = await admin.from("ops_automation_log").select("summary").eq("job", "ajwa-keyin").eq("dry", false)
+  const { data: aLast } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "ajwa-keyin").eq("dry", false)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   d.holds = aLast?.summary?.held || [];
   d.bzChanged = aLast?.summary?.bzCheck?.changed || [];
@@ -640,6 +640,10 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   const kl = kLogs || [];
   for (const l of kl) errors.push(...(l.summary?.errors || []).map((e: unknown) => ({ job: "KAUSSAR", at: myt(l.created_at), msg: String(e) })));
   d.errors = errors;
+  // Owner 10/12: "Perlu tindakan" counts only errors the LATEST run of each job still has (a KAUSSAR retry
+  // 20/40 min later, or the next slot, may already have got past a slow Google Sheet). Full list stays in d.errors.
+  const lastErr = (job: string, l: any) => (l?.summary?.errors || []).map((e: unknown) => ({ job, at: l.created_at ? myt(l.created_at) : "", msg: String(e) }));
+  d.openErrors = [...errors.filter((e) => e.job === "AJWA" && !e.at), ...lastErr("AJWA", aLast), ...lastErr("KAUSSAR", kl[kl.length - 1])];
   if (kl.length) {
     const ks = kl[kl.length - 1].summary || {};
     const box = ks.box ? { ok: !!ks.box.ok, total: ks.box.sheet?.total, collection: ks.box.sheet?.collection, returned: ks.box.sheet?.returned,

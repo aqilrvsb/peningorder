@@ -1,7 +1,7 @@
 // Run: node --test supabase/functions/kaussar-sheet-sync/logic.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups, sheetUpdateMessage, sheetReady } from './logic.ts';
+import { parcelState, newRow, cellPatches, sheetAddress as sheetAddr, appendCheck, boxCalc, makeGaz, sheetStats, kNews, remitGroups, sheetUpdateMessage, sheetReady, retryNeeded } from './logic.ts';
 import type { AddrRow } from './logic.ts';
 import fs from 'node:fs';
 // Production passes the postcode table (my_postcodes = this public dataset).
@@ -269,4 +269,13 @@ test('sheetReady: only orders Logistic has shipped (Shipped / Success / Return) 
   assert.equal(sheetReady('Cancelled'), false);
   assert.equal(sheetReady('Rejected'), false);
   assert.equal(sheetReady(null), false);
+});
+
+// Owner 10/12 (away a week): a failed run (Google Sheet slow) is retried 20 and 40 min later.
+test('retryNeeded: retry only when the latest live run failed or no run happened', () => {
+  const now = Date.parse('2026-12-10T16:20:00Z');
+  assert.equal(retryNeeded(null, now), true); // the slot's run never happened
+  assert.equal(retryNeeded({ created_at: '2026-12-10T16:00:30Z', summary: { errors: ['Signal timed out.'] } }, now), true);
+  assert.equal(retryNeeded({ created_at: '2026-12-10T16:00:30Z', summary: { errors: [] } }, now), false);
+  assert.equal(retryNeeded({ created_at: '2026-12-10T12:59:00Z', summary: { errors: [] } }, now), true); // older than 3 h
 });

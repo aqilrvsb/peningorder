@@ -337,3 +337,12 @@ test('buildSummary: Perlu tindakan line — count + orders, capped, 0, or not co
   assert.equal(last(many)[1], '⚠️ *Perlu tindakan: 8* — ON-1 hold · ON-2 hold · ON-3 hold · ON-4 hold · ON-5 hold · ON-6 hold · +2 lagi');
   assert.deepEqual(last(null), ['', '⚠️ Perlu tindakan: tak dapat dikira (laporan penuh gagal) — semak log']);
 });
+
+// Owner 10/12: an error a later run already got past (e.g. a retry after Google was slow) is not "Perlu tindakan".
+test('actionItems: only errors still open in the latest run count', () => {
+  const k = { at: '', call: [], remits: [], delivered: 0, newRows: 0, transit: 0, tunggu: { n: 0, rm: 0 }, box: null };
+  const d = { ...base(), k, errors: [{ job: 'KAUSSAR', at: '10/12 18:02', msg: 'Signal timed out.' }] };
+  assert.deepEqual(actionItems({ ...d, openErrors: [] }), []);
+  assert.deepEqual(actionItems({ ...d, openErrors: [{ job: 'KAUSSAR', at: '10/12 18:40', msg: 'Signal timed out.' }] }), [{ sale: 'Ralat automation', why: '1 jenis' }]);
+  assert.deepEqual(actionItems(d), [{ sale: 'Ralat automation', why: '1 jenis' }]); // no openErrors = old behaviour
+});

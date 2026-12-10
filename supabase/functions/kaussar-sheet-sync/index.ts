@@ -16,9 +16,11 @@
 // Auth: header x-cron-secret = platform_secrets.cron_secret. ?dry=1 = read and compute only.
 // Live only when platform_secrets.ajwa_kaussar_automation.kaussar_live = true.
 // ?target=test = the private test copy of the sheet (always written, unless ?dry=1).
+// ?retry=1 (pg_cron 20 and 40 min after each slot, owner 10/12): runs only if the latest live run failed
+//   or none happened in 3 h (logic.ts retryNeeded) — e.g. the Google Sheet proxy was slow. Else exits, no log.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parcelState, newRow, cellPatches, appendCheck, boxCalc, sheetStats, sheetUpdateMessage, sheetReady, makeGaz, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block, type Gaz } from "./logic.ts";
+import { parcelState, newRow, cellPatches, appendCheck, boxCalc, sheetStats, sheetUpdateMessage, sheetReady, retryNeeded, makeGaz, FIRST_DATA_ROW, type Ev, type Remit, type Fail, type ParcelState, type Block, type Gaz } from "./logic.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 const MAX_MS = 120_000;
@@ -62,10 +64,17 @@ serve(async (req) => {
   const conf = cfg.ajwa_kaussar_automation || {};
   const target = url.searchParams.get("target") === "test" ? "test" : undefined;
   const dry = url.searchParams.get("dry") === "1" || (!target && conf.kaussar_live !== true);
+  if (url.searchParams.get("retry") === "1") {
+    if (dry || target) return json(200, { retry: true, skipped: "not live" });
+    const { data: last } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "kaussar-sheet-sync")
+      .eq("dry", false).eq("summary->>target", "live").order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (!retryNeeded(last, Date.now())) return json(200, { retry: true, skipped: "last run ok" });
+  }
 
   const out = {
     dry, target: target || "live", appended: [] as any[], patched: [] as any[], changes: [] as any[], remits: [] as any[],
     fails: [] as any[], orphans: [] as string[], dupes: [] as string[], box: null as any, stats: null as any, errors: [] as string[],
+    notes: [] as string[], // not errors: e.g. the post-write check deferred because Google was slow
   };
   let report = "";
   try {
@@ -218,11 +227,20 @@ serve(async (req) => {
     }
 
     // ---- 6. Box check (rows 1-3 are the owner's formulas; we only compare) ---------------------
-    const reread = dry || (!appendRows.length && !blocks.length) ? null : await proxy("read");
-    const after: string[][] = reread ? reread.values || [] : values2;
-    if (reread && out.appended.length) out.errors.push(...appendCheck(reread, out.appended));
-    out.box = boxCheck(after);
-    out.stats = sheetStats(after);
+    // Owner 10/12: the writes above are done; if Google is too slow for this check-only re-read, it is not an
+    // error (the next run reads the sheet again and matches rows by tracking, so nothing is lost or doubled).
+    let reread: any = null, deferred = "";
+    if (!dry && (appendRows.length || blocks.length)) {
+      try { reread = await proxy("read"); } catch (e) { deferred = err(e); }
+    }
+    if (deferred) {
+      out.notes.push(`Semakan selepas tulis ditangguh (${deferred}) — run seterusnya semak semula`);
+    } else {
+      const after: string[][] = reread ? reread.values || [] : values2;
+      if (reread && out.appended.length) out.errors.push(...appendCheck(reread, out.appended));
+      out.box = boxCheck(after);
+      out.stats = sheetStats(after);
+    }
   } catch (e) {
     out.errors.push(err(e));
   }
