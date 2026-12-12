@@ -17,9 +17,9 @@ export default function Footer() {
         <div>
           <h3 className="text-sm font-semibold uppercase tracking-wide text-po-ink">Produk</h3>
           <ul className="mt-3 space-y-2 text-sm text-po-ink-soft">
-            <li><a href="#features" className="hover:text-po-ink">Kelebihan</a></li>
-            <li><a href="#pricing" className="hover:text-po-ink">Harga</a></li>
-            <li><a href="#how-it-works" className="hover:text-po-ink">Macam mana ia berfungsi</a></li>
+            <li><a href="/#features" className="hover:text-po-ink">Kelebihan</a></li>
+            <li><a href="/#pricing" className="hover:text-po-ink">Harga</a></li>
+            <li><a href="/#how-it-works" className="hover:text-po-ink">Macam mana ia berfungsi</a></li>
           </ul>
         </div>
         <div>
@@ -35,11 +35,16 @@ export default function Footer() {
           <ul className="mt-3 space-y-2 text-sm text-po-ink-soft">
             <li>Tiket support (dalam dashboard)</li>
             <li><a href="mailto:admin@peningorder.com" className="hover:text-po-ink">admin@peningorder.com</a></li>
+            <li><Link to="/privacy" className="hover:text-po-ink">Privacy Policy</Link></li>
           </ul>
         </div>
       </div>
-      <div className="mx-auto mt-12 max-w-7xl border-t border-po-border px-4 pt-6 text-center text-xs text-po-ink-muted sm:px-6 lg:px-8">
-        © 2026 PeningOrder. Hak cipta terpelihara. · Bayaran diproses oleh CHIP.
+      <div className="mx-auto mt-12 max-w-7xl space-y-2 border-t border-po-border px-4 pt-6 text-center text-xs text-po-ink-muted sm:px-6 lg:px-8">
+        <p>
+          PeningOrder TikTok Shop app is published by NAIMLEGACY MARKETING SDN. BHD. (202101038274) in partnership with
+          AITHI CLOUD TECH SOLUTION.
+        </p>
+        <p>© 2026 PeningOrder. Hak cipta terpelihara. · Bayaran diproses oleh CHIP. · <Link to="/privacy" className="hover:text-po-ink">Privacy Policy</Link></p>
       </div>
     </footer>
   );

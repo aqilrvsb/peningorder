@@ -16,6 +16,7 @@ import Auth from "./pages/Auth";
 import NotFound from "./pages/NotFound";
 import SalesLanding from "./sales/SalesLanding";
 import CheckoutPage from "./sales/CheckoutPage";
+import PrivacyPolicy from "./sales/PrivacyPolicy";
 
 // Everything behind /dashboard (and the standalone invoice view) is lazy-loaded
 // so a first-time visitor to "/" never downloads the whole app. The dashboard
@@ -191,6 +192,7 @@ const App = () => (
                   {/* Public marketing routes — no forced login */}
                   <Route path="/" element={<SalesLanding />} />
                   <Route path="/checkout" element={<CheckoutPage />} />
+                  <Route path="/privacy" element={<PrivacyPolicy />} />
                   <Route path="/auth" element={<Auth />} />
                   <Route path="/invoice" element={<Invoice />} />
                   <Route path="/dashboard" element={<DashboardLayout />}>
