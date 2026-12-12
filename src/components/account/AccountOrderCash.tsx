@@ -81,6 +81,7 @@ const AccountOrderCash: React.FC = () => {
         (supabase as any)
           .from('customer_purchases')
           .select('id, id_sale, date_order, name_customer, phone_customer, total_sale, bank_payment, tracking_number, type_payment, kurier, marketer_id_staff, receipt_payment_url, receipt_payment_type, bundle:logistic_bundles(name)')
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .or(NOT_POSPADA_BOOKING) // Pospada booking ≠ sale until Processed
           .neq('delivery_status', REJECTED) // Rejected = never shipped, not a sale
           .in('type_payment', ['CASH', 'Pickup'])

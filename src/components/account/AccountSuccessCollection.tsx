@@ -60,6 +60,7 @@ const AccountSuccessCollection = () => {
         let query = supabase
           .from("customer_purchases")
           .select(`*, bundle:logistic_bundles(name, sku)`)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Success")
           .eq("type_payment", "COD")
           .not("date_payment", "is", null)

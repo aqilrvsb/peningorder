@@ -139,6 +139,7 @@ const LogisticPendingTracking = () => {
             *,
             bundle:logistic_bundles(name, sku, skip_courier)
           `)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Shipped")
           .order("date_order", { ascending: false });
 
@@ -188,6 +189,7 @@ const LogisticPendingTracking = () => {
         let q = db
           .from("customer_purchases")
           .select(`*, bundle:logistic_bundles(name, sku, skip_courier)`)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Shipped")
           .not("problem_at", "is", null)
           .order("problem_at", { ascending: false });

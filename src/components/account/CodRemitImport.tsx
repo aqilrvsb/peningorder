@@ -121,6 +121,7 @@ const CodRemitImport: React.FC<{ onDone?: () => void }> = ({ onDone }) => {
         const { data, error } = await (supabase as any)
           .from('customer_purchases')
           .select('id, tracking_number, delivery_status, type_payment, date_payment, name_customer, total_sale')
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .in('tracking_number', part);
         if (error) throw error;
         for (const o of data || []) {
@@ -132,6 +133,7 @@ const CodRemitImport: React.FC<{ onDone?: () => void }> = ({ onDone }) => {
         const { data: box2 } = await (supabase as any)
           .from('customer_purchases')
           .select('id_sale, tracking_number, tracking_number_2')
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .in('tracking_number_2', part);
         for (const o of box2 || []) box2ByTracking.set(String(o.tracking_number_2 || '').replace(/\s+/g, '').toUpperCase(), o);
       }

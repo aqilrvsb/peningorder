@@ -141,6 +141,7 @@ const LogisticSuccess = () => {
             *,
             bundle:logistic_bundles(name, sku)
           `)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Success")
           .order("date_order", { ascending: false });
 

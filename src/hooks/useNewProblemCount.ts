@@ -36,6 +36,7 @@ export function useNewProblemCount(): number {
       let q = db
         .from('customer_purchases')
         .select('id', { count: 'exact', head: true })
+        .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
         .eq('delivery_status', 'Shipped')
         .not('problem_at', 'is', null);
       if (me?.problem_seen_at) q = q.gt('problem_at', me.problem_seen_at);

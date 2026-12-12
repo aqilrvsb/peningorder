@@ -148,6 +148,7 @@ const LogisticReturn = () => {
             *,
             bundle:logistic_bundles(name, sku)
           `)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Return")
           .order("date_return", { ascending: false });
 

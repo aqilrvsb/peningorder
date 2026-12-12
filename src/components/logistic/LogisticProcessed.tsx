@@ -201,6 +201,7 @@ const LogisticProcessed = () => {
             *,
             bundle:logistic_bundles(name, sku)
           `)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .neq("delivery_status", "Pending")
           .order("date_processed", { ascending: false });
 

@@ -191,6 +191,7 @@ const Prospects: React.FC = () => {
       const { data: orders, error } = await (supabase as any)
         .from('customer_purchases')
         .select('date_order, total_sale, id_sale')
+        .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
         .ilike('phone_customer', `%${last8}%`)
         .order('date_order', { ascending: false });
 

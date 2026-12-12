@@ -80,6 +80,7 @@ const NotificationReport: React.FC = () => {
       (supabase as any)
         .from('customer_purchases')
         .select('id, date_order, marketer_id_staff, name_customer, phone_customer, tracking_number, kurier, delivery_status, seos')
+        .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
         // Only orders with a tracking number — notifications follow the shipment.
         .not('tracking_number', 'is', null)
         .neq('tracking_number', '')

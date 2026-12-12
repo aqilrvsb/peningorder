@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { usePospadaEnabled } from '@/hooks/usePospadaEnabled';
+import { useTiktokEnabled } from '@/hooks/useTiktokEnabled';
 import { useCourierProvider } from '@/hooks/useCourierProvider';
 import { useTeam } from '@/hooks/useTeam';
 import { useNewProblemCount, PENDING_TRACKING_PATH } from '@/hooks/useNewProblemCount';
@@ -57,6 +58,7 @@ import {
   Coins,
   ClipboardCheck,
   Tags,
+  Store,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -90,6 +92,8 @@ const logisticItems: NavItem[] = [
   { label: 'Success', path: '/dashboard/logistics/success', icon: <CheckCircle className="w-5 h-5" /> },
   { label: 'Rejected', path: '/dashboard/logistics/rejected', icon: <Ban className="w-5 h-5" /> },
   { label: 'Pending Tracking', path: '/dashboard/logistics/pending-tracking', icon: <Clock className="w-5 h-5" /> },
+  // TikTok Shop orders — shown only when the tenant's TikTok flag is on (see roleGroups below).
+  { label: 'Customer TikTok', path: '/dashboard/logistics/customer-tiktok', icon: <Store className="w-5 h-5" /> },
 ];
 
 // ============ FINANCE ROLE ============
@@ -225,12 +229,14 @@ const Sidebar: React.FC<{ mobileOpen?: boolean; onClose?: () => void }> = ({ mob
 
   // Pospada feature flag (Courier Settings). When off, hide the Order Pospada + History Pospada tabs.
   const pospadaEnabled = usePospadaEnabled();
-  const roleGroups: RoleGroup[] = pospadaEnabled
-    ? roleGroupsRaw
-    : roleGroupsRaw.map((g) => ({
-        ...g,
-        items: g.items.filter((i) => !i.path.endsWith('/order-pospada') && !i.path.endsWith('/orders/pospada')),
-      }));
+  // TikTok Shop flag (tiktok_settings.enabled). When off, Customer TikTok stays hidden.
+  const tiktokEnabled = useTiktokEnabled();
+  const roleGroups: RoleGroup[] = roleGroupsRaw.map((g) => ({
+    ...g,
+    items: g.items.filter((i) =>
+      (pospadaEnabled || (!i.path.endsWith('/order-pospada') && !i.path.endsWith('/orders/pospada')))
+      && (tiktokEnabled || !i.path.endsWith('/customer-tiktok'))),
+  }));
 
   // ParcelDaily credit balance (ParcelDaily clients only — BYOC tenants don't use ParcelDaily).
   const { provider: courierProvider } = useCourierProvider();

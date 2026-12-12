@@ -60,6 +60,8 @@ const LogisticReturn = lazy(() => import("./components/logistic/LogisticReturn")
 const LogisticRejected = lazy(() => import("./components/logistic/LogisticRejected"));
 const LogisticSuccess = lazy(() => import("./components/logistic/LogisticSuccess"));
 const LogisticPendingTracking = lazy(() => import("./components/logistic/LogisticPendingTracking"));
+const CustomerTikTok = lazy(() => import("./components/logistic/CustomerTikTok"));
+const TiktokCallback = lazy(() => import("./pages/TiktokCallback"));
 // Account Role components
 const SalesOverview = lazy(() => import("./components/account/SalesOverview"));
 const AccountReportProfit = lazy(() => import("./components/account/AccountReportProfit"));
@@ -193,6 +195,7 @@ const App = () => (
                   <Route path="/" element={<SalesLanding />} />
                   <Route path="/checkout" element={<CheckoutPage />} />
                   <Route path="/privacy" element={<PrivacyPolicy />} />
+                  <Route path="/integrations/tiktok/callback" element={<TiktokCallback />} />
                   <Route path="/auth" element={<Auth />} />
                   <Route path="/invoice" element={<Invoice />} />
                   <Route path="/dashboard" element={<DashboardLayout />}>
@@ -226,6 +229,7 @@ const App = () => (
                     <Route path="logistics/success" element={logisticAllowed(<LogisticSuccess />)} />
                     <Route path="logistics/rejected" element={logisticAllowed(<LogisticRejected />)} />
                     <Route path="logistics/pending-tracking" element={<RoleGate need="client" marketerOk logisticOk><LogisticPendingTracking /></RoleGate>} />
+                    <Route path="logistics/customer-tiktok" element={logisticAllowed(<CustomerTikTok />)} />
                     <Route path="logistics/courier-settings" element={clientOnly(<CourierSettings />)} />
                     <Route path="settings/courier" element={clientOnly(<CourierSettings />)} />
                     {/* Account Role */}

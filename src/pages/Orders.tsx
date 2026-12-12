@@ -120,7 +120,9 @@ const waLink = (phone: string): string | null => {
 // pospada = "History Pospada": the same page, listing only booking orders (with a pospada date).
 const Orders: React.FC<{ pospada?: boolean }> = ({ pospada = false }) => {
   const navigate = useNavigate();
-  const { orders, updateOrder, deleteOrder, refreshData, ensureOrdersFrom } = useData();
+  const { orders: allOrders, updateOrder, deleteOrder, refreshData, ensureOrdersFrom } = useData();
+  // TikTok Shop mirror rows (id_sale TT-…) are sales-report rows only; their UI is Logistic → Customer TikTok.
+  const orders = React.useMemo(() => allOrders.filter((o) => !String(o.idSale || "").startsWith("TT-")), [allOrders]);
   const { bundles, products } = useBundles();
   const { profile } = useAuth();
   const isMarketer = profile?.role === 'marketer';

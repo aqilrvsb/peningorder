@@ -66,6 +66,7 @@ const Tickets: React.FC = () => {
       const { data, error } = await supabase
         .from('customer_purchases')
         .select('id, id_sale, tracking_number, name_customer, kurier, total_sale, date_order, delivery_status')
+        .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
         .or(`id_sale.ilike.%${q}%,tracking_number.ilike.%${q}%`)
         .order('created_at', { ascending: false })
         .limit(10);

@@ -247,6 +247,7 @@ const LogisticOrder = ({ pospada = false }: { pospada?: boolean }) => {
             *,
             bundle:logistic_bundles(name, sku, base_cost, kos_postage_sm, kos_postage_ss, skip_courier)
           `)
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Pending");
         // Order: pospada_date IS NULL · Order Pospada: pospada_date IS NOT NULL (soonest first)
         query = pospada

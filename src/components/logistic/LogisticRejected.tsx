@@ -44,6 +44,7 @@ const LogisticRejected = () => {
         let q = supabase
           .from("customer_purchases")
           .select("*, bundle:logistic_bundles(name)")
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .eq("delivery_status", "Rejected")
           .order("date_processed", { ascending: false });
         if (startDate) q = q.gte("date_order", startDate);

@@ -28,6 +28,7 @@ const LogisticSummary = () => {
         supabase
           .from("customer_purchases")
           .select("marketer_id_staff, delivery_status, jenis_platform, type_payment, kurier, total_sale, seos")
+          .not('id_sale', 'like', 'TT-%') // TikTok mirror rows: Customer TikTok only
           .or(NOT_POSPADA_BOOKING) // Pospada booking ≠ sale until Processed
           .gte("date_order", startDate)
           .lte("date_order", endDate)
