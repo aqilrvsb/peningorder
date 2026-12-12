@@ -17,6 +17,7 @@ import NotFound from "./pages/NotFound";
 import SalesLanding from "./sales/SalesLanding";
 import CheckoutPage from "./sales/CheckoutPage";
 import PrivacyPolicy from "./sales/PrivacyPolicy";
+import { TIKTOK_MODULE_FROZEN } from "@/hooks/useTiktokEnabled";
 
 // Everything behind /dashboard (and the standalone invoice view) is lazy-loaded
 // so a first-time visitor to "/" never downloads the whole app. The dashboard
@@ -195,7 +196,7 @@ const App = () => (
                   <Route path="/" element={<SalesLanding />} />
                   <Route path="/checkout" element={<CheckoutPage />} />
                   <Route path="/privacy" element={<PrivacyPolicy />} />
-                  <Route path="/integrations/tiktok/callback" element={<TiktokCallback />} />
+                  {!TIKTOK_MODULE_FROZEN && <Route path="/integrations/tiktok/callback" element={<TiktokCallback />} />}
                   <Route path="/auth" element={<Auth />} />
                   <Route path="/invoice" element={<Invoice />} />
                   <Route path="/dashboard" element={<DashboardLayout />}>
@@ -229,7 +230,7 @@ const App = () => (
                     <Route path="logistics/success" element={logisticAllowed(<LogisticSuccess />)} />
                     <Route path="logistics/rejected" element={logisticAllowed(<LogisticRejected />)} />
                     <Route path="logistics/pending-tracking" element={<RoleGate need="client" marketerOk logisticOk><LogisticPendingTracking /></RoleGate>} />
-                    <Route path="logistics/customer-tiktok" element={logisticAllowed(<CustomerTikTok />)} />
+                    {!TIKTOK_MODULE_FROZEN && <Route path="logistics/customer-tiktok" element={logisticAllowed(<CustomerTikTok />)} />}
                     <Route path="logistics/courier-settings" element={clientOnly(<CourierSettings />)} />
                     <Route path="settings/courier" element={clientOnly(<CourierSettings />)} />
                     {/* Account Role */}
