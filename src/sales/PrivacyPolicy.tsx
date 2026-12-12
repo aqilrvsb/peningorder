@@ -70,8 +70,8 @@ export default function PrivacyPolicy() {
 
         <Section title="4. How we use TikTok buyer data">
           <p>
-            Only to process and fulfil the order it belongs to: preparing the parcel, printing the shipping label
-            provided by TikTok Shop, arranging delivery and handling after-sales for that order.
+            Only to process and fulfil the order it belongs to: preparing and dispatching the parcel and handling
+            after-sales for that order. Shipping labels are printed in TikTok Seller Center, not in PeningOrder.
           </p>
           <p>
             We do <strong>not</strong> use it for marketing or profiling, we do not build customer lists from it, and we

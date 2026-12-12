@@ -11,9 +11,14 @@ file and `/privacy` in the same change.
 
 PeningOrder is an order-management (ERP) web app for Malaysian online sellers. A seller (tenant) connects
 their TikTok Shop so that its orders appear in **Logistic → Customer TikTok** for packing and shipping, and
-the sale is counted in the seller's own sales/finance reports. Buyer data is processed **on behalf of the
+the sale is counted in the seller's own sales reports. Buyer data is processed **on behalf of the
 seller, only to fulfil that order**. It is never used for marketing, never used to contact buyers outside
 TikTok, never sold or shared.
+
+Shipment arrangement and shipping-label printing are done by the seller's staff in **TikTok Seller Center**.
+PeningOrder does not call the shipping-document, ship-package or finance APIs and stores no settlement, fee or
+commission data; it shows the tracking number and
+shipping provider that TikTok returns in the order detail.
 
 ## 2. Data we receive from TikTok
 
@@ -22,18 +27,16 @@ TikTok, never sold or shared.
 | Authorization (token get/refresh) | access token, refresh token, expiry times, open_id, seller name, granted scopes |
 | Get Authorized Shops 202309 | shop id, shop cipher, shop name, region, shop code |
 | Get Order Detail 202507 | order id, status, create/update times, line items (SKU, product name, price, package id), payment totals, buyer `user_id` (anonymous), fulfillment/shipping type, tracking number, shipping provider, **recipient name, phone, full address, postal code**, state/city |
-| Finance 202501 statement transactions | per order: settlement (net), revenue, shipping cost, total fees and tax, platform commission, affiliate commission, SST (null until settled) |
-| Package shipping document 202309 | label `doc_url` (24 h) — fetched on demand, **never stored** |
 | Webhooks (types 1, 2, 3, 4, 6, 7, 11, 12) | ids and statuses only; used as a signal to re-fetch the order |
 
 TikTok redacts recipient data for TikTok-shipping orders (`*` in the values). Malaysian sellers ship with
 TikTok-arranged couriers (`shipping_type = TIKTOK`), so in practice **almost every order arrives masked**, and
-the module's value is order, label, status and finance sync. For each order PeningOrder records only **flags**
+the module records orders and customers: order and status sync. For each order PeningOrder records only **flags**
 saying which fields were masked or empty (`buyer_data_status` = full / partial / masked / pending, plus
 `buyer_fields_masked` = {name, phone, address}: true/false). Those flags are not personal data and are kept
 after the purge; they let the seller see how many orders arrive with full vs masked data.
 PeningOrder **never stores a masked value** and never overwrites a stored real value with a masked one; such
-orders show "Disembunyikan oleh TikTok (TikTok Shipping)" and are fulfilled with TikTok's own label. The
+orders show "Disembunyikan oleh TikTok (TikTok Shipping)". The
 encrypt-and-purge path below applies only to unmasked values (seller shipping, `shipping_type = SELLER`).
 
 ## 3. Flow
@@ -53,7 +56,7 @@ pg_cron (daily) ──► tiktok_purge_pii(): deletes buyer data that reached it
 
 No history crawl and no bulk polling: orders arrive by webhook; the only extra reads are the one-time
 open-order backfill at connect, and a daily re-check (max 200) of the seller's own still-active orders that
-have had no update for 7+ days, and of completed orders from the last 30 days whose finance is not settled yet.
+have had no update for 7+ days.
 
 ## 4. Where data is stored
 
@@ -63,8 +66,8 @@ All data is in the PeningOrder Supabase Postgres database, region **ap-southeast
 |---|---|---|
 | `tiktok_shops` | shop id/name/region, status, **vault ids** of the tokens, expiry times | RLS (tenant + owner/logistic role); browser roles cannot read the cipher, vault ids or open_id (column grants) |
 | `vault.secrets` (Supabase Vault) | access + refresh tokens | encrypted by Vault; read/write only through `tiktok_secret_*` functions executable by `service_role` only |
-| `tiktok_orders` | order id, status, items (SKU × qty), amounts, finance breakdown, state/city, buyer `user_id`, tracking, package ids, fulfillment/shipping type, buyer-data **flags**; **`pii_ciphertext` + `pii_iv`** (unmasked orders only) | RLS as above; ciphertext and IV are not granted to browser roles at all |
-| `customer_purchases` (mirror row `TT-<order id>`) | order id, amounts, unit count, product cost, state/city, buyer `user_id`, net settlement — for the seller's sales reports | a database trigger forces name/phone/address/postcode to NULL and disables notifications for every marketplace row |
+| `tiktok_orders` | order id, status, items (SKU × qty), amounts, state/city, buyer `user_id`, tracking, package ids, fulfillment/shipping type, buyer-data **flags**; **`pii_ciphertext` + `pii_iv`** (unmasked orders only) | RLS as above; ciphertext and IV are not granted to browser roles at all |
+| `customer_purchases` (mirror row `TT-<order id>`) | order id, amounts, unit count, product cost, state/city, buyer `user_id` — for the seller's sales reports | a database trigger forces name/phone/address/postcode to NULL and disables notifications for every marketplace row |
 | `tiktok_order_queue`, `tiktok_oauth_states` | order ids to fetch; OAuth state values | service_role only |
 | `webhook_logs` | webhook body with every recipient/buyer/address/phone/email/name field replaced by `[redacted]` | admin only |
 | `ops_automation_log` | job counts; PII reveals as *order id + user id + number of fields* | admin only |
@@ -119,7 +122,7 @@ All data is in the PeningOrder Supabase Postgres database, region **ap-southeast
 | AES-256-GCM | `supabase/functions/_shared/tiktok-crypto.ts` |
 | Status, purge, reveal and redaction rules | `supabase/functions/_shared/tiktok-logic.ts` |
 | Token + order persistence | `supabase/functions/_shared/tiktok-store.ts` |
-| Edge functions | `tiktok-oauth-start`, `tiktok-oauth-exchange`, `tiktok-webhook`, `tiktok-order-worker`, `tiktok-token-refresh`, `tiktok-pii-view`, `tiktok-label` |
+| Edge functions | `tiktok-oauth-start`, `tiktok-oauth-exchange`, `tiktok-webhook`, `tiktok-order-worker`, `tiktok-token-refresh`, `tiktok-pii-view` |
 | UI | `src/components/logistic/CustomerTikTok.tsx`, `src/pages/TiktokCallback.tsx` |
 | Tests | `supabase/functions/_shared/tiktok-*.test.ts` |
 | API facts used | `docs/tiktok/API_REFERENCE.md` |

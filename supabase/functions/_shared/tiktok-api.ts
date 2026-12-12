@@ -1,8 +1,8 @@
 // deno-lint-ignore-file no-explicit-any
 // TikTok Shop Open API helpers (verified 2026-12-12 against partner.tiktokshop.com/docv2):
 //   sign-your-api-request · tts-webhooks-overview · authorization-overview-202407 ·
-//   get-authorized-shops-202309 · get-order-detail-202507 · get-order-list-202309 ·
-//   fulfillment 202309 shipping_documents · finance 202501 statement_transactions.
+//   get-authorized-shops-202309 · get-order-detail-202507 · get-order-list-202309.
+//   No finance and no label APIs (owner 12/12: orders + customers only).
 // Secrets (app key/secret, tokens) are passed in by the caller and NEVER logged or returned.
 
 import { mirrorStatus, normStatus } from "./tiktok-logic.ts";
@@ -133,32 +133,6 @@ export function buyerData(status: unknown, ra: any): BuyerData {
   return { status: n === 0 ? "full" : n === 3 ? "masked" : "partial", fields };
 }
 
-export type Finance = {
-  net: number; revenue: number | null; shipping_cost: number | null; fee_tax: number | null;
-  commission: number; affiliate: number; sst: number;
-};
-
-/** Get Transactions by Order 202501 → per-order money, signed as TikTok returns them (fees negative).
- *  null = not settled yet (retried later). */
-export function parseFinance(d: any): Finance | null {
-  const net = num(d?.settlement_amount);
-  if (net == null) return null;
-  let commission = 0, affiliate = 0, sst = 0;
-  for (const t of Array.isArray(d?.sku_transactions) ? d.sku_transactions : []) {
-    const fee = t?.fee_tax_breakdown?.fee ?? {};
-    commission += num(fee.platform_commission_amount) ?? 0;
-    affiliate += (num(fee.affiliate_commission_amount) ?? 0) + (num(fee.affiliate_partner_commission_amount) ?? 0) +
-      (num(fee.affiliate_ads_commission_amount) ?? 0);
-    sst += num(t?.fee_tax_breakdown?.tax?.sst_amount) ?? 0;
-  }
-  const r2 = (v: number) => Math.round(v * 100) / 100;
-  return {
-    net, revenue: num(d?.revenue_amount), shipping_cost: num(d?.shipping_cost_amount),
-    fee_tax: num(d?.fee_and_tax_amount) ?? num(d?.fee_tax_amount),
-    commission: r2(commission), affiliate: r2(affiliate), sst: r2(sst),
-  };
-}
-
 /** Get Order Detail (202507) → the stored row + the PII to encrypt. No line_items quantity in the
  *  schema: each line item is one unit, so identical SKUs are grouped and counted. */
 export function mapOrder(d: any): { row: OrderRow; pii: Record<string, string> | null; masked: boolean; buyer: BuyerData } {
@@ -226,12 +200,12 @@ export function mapOrder(d: any): { row: OrderRow; pii: Record<string, string> |
   return { row, pii: hasPii ? pii : null, masked, buyer: buyerData(d?.status, ra) };
 }
 
-/** Anonymised customer_purchases row (sales/finance reports only, credited to HQ). Never Pending,
+/** Anonymised customer_purchases row (sales reports only, credited to HQ). Never Pending,
  *  never a bundle link (so no courier booking and no AJWA/KAUSSAR automation can pick it up),
  *  never PII (the DB trigger guard_marketplace_pii enforces the same). null = not a sale yet. */
 export function buildMirror(row: OrderRow, ctx: {
   ownerUserId: string; hqIdstaff: string; bundleCostBySku: Record<string, number>; returnCompleted: boolean;
-  netSettlement: number | null; returnClosedAt?: string | null;
+  returnClosedAt?: string | null;
 }): Record<string, unknown> | null {
   const status = mirrorStatus(row.status, ctx.returnCompleted);
   if (!status) return null;
@@ -260,7 +234,6 @@ export function buildMirror(row: OrderRow, ctx: {
     state_customer: row.recipient_state,
     marketplace_order_id: row.order_id,
     marketplace_buyer_id: row.buyer_user_id,
-    marketplace_net: ctx.netSettlement,
     skip_keyin_notify: true,
     name_customer: null, phone_customer: null, address_customer: null, postcode_customer: null,
     bundle_id: null, nota_staff: null, tracking_number: null, seo: null, seos: null,

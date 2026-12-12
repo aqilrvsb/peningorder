@@ -4,7 +4,7 @@
 //   orders  → tiktok_orders (PII as AES-256-GCM ciphertext) + anonymised customer_purchases mirror
 // Never log tokens, the PII key or decrypted PII.
 
-import { ttsCall, ttsToken, mapOrder, buildMirror, parseFinance, type Finance } from "./tiktok-api.ts";
+import { ttsCall, ttsToken, mapOrder, buildMirror } from "./tiktok-api.ts";
 import { decryptPii, encryptPii } from "./tiktok-crypto.ts";
 import { isTerminal, normStatus, purgeAfter } from "./tiktok-logic.ts";
 
@@ -101,27 +101,14 @@ export async function tenantCtx(admin: any, ownerUserId: string) {
   return { hqIdstaff: String(prof?.idstaff || "HQ"), windowDays: Number(st?.return_window_days) || 15, bundleCostBySku };
 }
 
-/** Per-order finance (202501 statement transactions): net, commission, affiliate, SST, fees.
- *  Any failure (no scope, not settled yet, core-function shop) = null; retried by the daily check. */
-export async function orderFinance(env: Env, token: string, shop: any, orderId: string): Promise<Finance | null> {
-  try {
-    const d = await ttsCall({ appKey: env.appKey, appSecret: env.appSecret, accessToken: token, shopCipher: shop.shop_cipher,
-      path: `/finance/202501/orders/${orderId}/statement_transactions` });
-    return parseFinance(d);
-  } catch {
-    return null;
-  }
-}
-
 /** Store one Get Order Detail result: tiktok_orders (PII encrypted) + the anonymised mirror. */
 export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
-  env: Env; hqIdstaff: string; windowDays: number; bundleCostBySku: Record<string, number>; finance?: Finance | null;
+  env: Env; hqIdstaff: string; windowDays: number; bundleCostBySku: Record<string, number>;
 }): Promise<{ order_id: string; status: string; mirrored: boolean }> {
   const { row, pii, masked, buyer } = mapOrder(detail);
-  const fin = ctx.finance ?? null;
   if (!row.order_id) throw new Error("order without id");
   const { data: prev } = await admin.from("tiktok_orders")
-    .select("pii_purged_at, pii_ciphertext, pii_iv, pii_state, terminal_at, return_open, return_completed, return_closed_at, net_settlement, cp_id")
+    .select("pii_purged_at, pii_ciphertext, pii_iv, pii_state, terminal_at, return_open, return_completed, return_closed_at, cp_id")
     .eq("order_id", row.order_id).maybeSingle();
   const now = new Date().toISOString();
   const terminalAt = isTerminal(row.status) ? (prev?.terminal_at ?? row.tts_update_time ?? now) : null;
@@ -135,12 +122,6 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
     // flags only (which fields TikTok masked), never values — kept after the PII purge
     buyer_data_status: buyer.status, buyer_fields_masked: buyer.fields,
   };
-  if (fin) {
-    Object.assign(rec, {
-      net_settlement: fin.net, fin_revenue: fin.revenue, fin_shipping_cost: fin.shipping_cost, fin_fee_tax: fin.fee_tax,
-      fin_commission: fin.commission, fin_affiliate: fin.affiliate, fin_sst: fin.sst, fin_synced_at: now,
-    });
-  }
   if (prev?.pii_purged_at) {
     rec.pii_state = "purged"; // never store again after the purge
   } else if (pii) {
@@ -163,7 +144,6 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
   const mirror = buildMirror(row, {
     ownerUserId: shop.owner_user_id, hqIdstaff: ctx.hqIdstaff, bundleCostBySku: ctx.bundleCostBySku,
     returnCompleted: !!prev?.return_completed, returnClosedAt: prev?.return_closed_at ?? null,
-    netSettlement: fin?.net ?? prev?.net_settlement ?? null,
   });
   let cpId: string | null = prev?.cp_id ?? null;
   if (mirror) {
@@ -174,7 +154,6 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
         total_sale: mirror.total_sale, unit: mirror.unit, cost_baseproduct: mirror.cost_baseproduct,
         city_customer: mirror.city_customer, state_customer: mirror.state_customer, updated_at: now,
       };
-      if (mirror.marketplace_net != null) upd.marketplace_net = mirror.marketplace_net;
       const u = await admin.from("customer_purchases").update(upd).eq("id", ex.id);
       if (u.error) throw new Error(`mirror update: ${u.error.message}`);
       cpId = ex.id;

@@ -6,7 +6,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { adminClient, cronAuthorized, json } from "../_shared/tiktok-http.ts";
 import { TtsError, ttsCall } from "../_shared/tiktok-api.ts";
-import { accessTokenFor, errText, orderFinance, tenantCtx, ttsEnv, upsertOrder } from "../_shared/tiktok-store.ts";
+import { accessTokenFor, errText, tenantCtx, ttsEnv, upsertOrder } from "../_shared/tiktok-store.ts";
 
 const BATCH = 40;
 const MAX_ATTEMPTS = 8;
@@ -80,10 +80,7 @@ serve(async (req) => {
           const id = String(o?.id ?? "");
           got.add(id);
           try {
-            const { data: prev } = await admin.from("tiktok_orders").select("net_settlement").eq("order_id", id).maybeSingle();
-            const finance = String(o?.status).toUpperCase() === "COMPLETED" && prev?.net_settlement == null
-              ? await orderFinance(env, token, shop, id) : null;
-            const r = await upsertOrder(admin, shop, o, { env, ...ctx, finance });
+            const r = await upsertOrder(admin, shop, o, { env, ...ctx });
             await admin.from("tiktok_order_queue").delete().eq("order_id", id);
             out.stored++;
             if (r.mirrored) out.mirrored++;

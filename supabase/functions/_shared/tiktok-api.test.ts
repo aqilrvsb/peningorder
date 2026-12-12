@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { stringToSign, signRequest, verifyWebhookSignature, mapOrder, buildMirror, authorizeUrl, buyerData, parseFinance } from './tiktok-api.ts';
+import { stringToSign, signRequest, verifyWebhookSignature, mapOrder, buildMirror, authorizeUrl, buyerData } from './tiktok-api.ts';
 
 test('stringToSign matches the documented example (docs: sign-your-api-request)', () => {
   // Doc example: secret e59af819cc, GET /authorization/202309/shops, app_key 29a39d, timestamp 1623812664
@@ -93,7 +93,7 @@ test('mapOrder: no address yet (UNPAID / ON_HOLD) gives pii = null', () => {
 
 test('buildMirror: anonymised HQ sales row, no PII, never Pending, no bundle link', () => {
   const m = mapOrder({ ...detail, status: 'IN_TRANSIT' });
-  const r = buildMirror(m.row, { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: { 'AJ-4': 30 }, returnCompleted: false, netSettlement: null });
+  const r = buildMirror(m.row, { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: { 'AJ-4': 30 }, returnCompleted: false });
   assert.ok(r);
   assert.equal(r!.id_sale, 'TT-O1');
   assert.equal(r!.owner_user_id, 'OWNER');
@@ -117,17 +117,18 @@ test('buildMirror: anonymised HQ sales row, no PII, never Pending, no bundle lin
 
 test('buildMirror: COMPLETED counts as collected (date_payment), unpaid gives no row', () => {
   const done = buildMirror(mapOrder({ ...detail, status: 'COMPLETED', update_time: 1797536000 }).row,
-    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: false, netSettlement: 101.5 });
+    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: false });
   assert.equal(done!.delivery_status, 'Success');
   assert.equal(done!.date_payment, '2026-12-18');
-  assert.equal(done!.marketplace_net, 101.5);
+  // finance dropped (owner 12/12): the module records customers + orders only, no settlement data
+  assert.equal('marketplace_net' in done!, false);
   assert.equal(buildMirror(mapOrder({ ...detail, status: 'UNPAID' }).row,
-    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: false, netSettlement: null }), null);
+    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: false }), null);
 });
 
 test('buildMirror: a completed refund becomes Return with date_return, not collected', () => {
   const r = buildMirror(mapOrder({ ...detail, status: 'COMPLETED' }).row,
-    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: true, returnClosedAt: '2026-12-20T17:00:00Z', netSettlement: null });
+    { ownerUserId: 'OWNER', hqIdstaff: 'PO-HQ', bundleCostBySku: {}, returnCompleted: true, returnClosedAt: '2026-12-20T17:00:00Z' });
   assert.equal(r!.delivery_status, 'Return');
   assert.equal(r!.date_return, '2026-12-21');
   assert.equal(r!.date_payment, null);
@@ -174,20 +175,4 @@ test('mapOrder exposes buyer data status and never puts values in the flags', ()
   assert.equal(m.buyer.status, 'masked');
   assert.ok(!JSON.stringify(m.buyer).includes('***'));
   assert.equal(mapOrder(detail).buyer.status, 'full');
-});
-
-test('parseFinance: net, revenue, fees, commission, affiliate, SST summed over sku_transactions (signed as returned)', () => {
-  const f = parseFinance({
-    order_id: '1', currency: 'MYR', revenue_amount: '200', shipping_cost_amount: '-70', fee_and_tax_amount: '-30', settlement_amount: '130',
-    sku_transactions: [
-      { fee_tax_breakdown: { fee: { platform_commission_amount: '-10', affiliate_commission_amount: '-5', affiliate_ads_commission_amount: '-1', transaction_fee_amount: '-4' }, tax: { sst_amount: '-2' } } },
-      { fee_tax_breakdown: { fee: { platform_commission_amount: '-6.5', affiliate_partner_commission_amount: '-0.5' }, tax: { sst_amount: '-1' } } },
-    ],
-  });
-  assert.deepEqual(f, { net: 130, revenue: 200, shipping_cost: -70, fee_tax: -30, commission: -16.5, affiliate: -6.5, sst: -3 });
-  // fee_tax_amount spelling (formula text) is accepted too
-  assert.equal(parseFinance({ settlement_amount: '10', fee_tax_amount: '-1' })!.fee_tax, -1);
-  // not settled yet / empty → null (retry later)
-  assert.equal(parseFinance({}), null);
-  assert.equal(parseFinance(null), null);
 });

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { AlertTriangle, CheckCircle2, Clock, Eye, EyeOff, FileDown, Link2, Loader2, Search, ShieldCheck, ShieldHalf, Store, Unlink } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Eye, EyeOff, Link2, Loader2, Search, ShieldCheck, ShieldHalf, Store, Unlink } from 'lucide-react';
 import { toast } from 'sonner';
 import Swal from 'sweetalert2';
 import { PageHeader, EmptyState, TableSkeleton, StatCard } from '@/components/common/SoftUI';
@@ -22,7 +22,7 @@ import { finishTiktokConnect, TIKTOK_PENDING_KEY } from '@/pages/TiktokCallback'
 // name/phone/address are never loaded with the list — "Lihat alamat" decrypts ONE active order
 // server-side (tiktok-pii-view), and after the purge only a notice remains.
 
-const ORDER_COLS = 'order_id, shop_id, status, tts_create_time, tts_update_time, line_items, currency, total_amount, sub_total, net_settlement, fin_commission, fin_affiliate, fin_sst, fin_fee_tax, recipient_state, recipient_city, shipping_provider, tracking_number, package_ids, fulfillment_type, shipping_type, pii_state, buyer_data_status, buyer_fields_masked, return_open, return_status, pii_purged_at';
+const ORDER_COLS = 'order_id, shop_id, status, tts_create_time, tts_update_time, line_items, currency, total_amount, sub_total, recipient_state, recipient_city, shipping_provider, tracking_number, package_ids, fulfillment_type, shipping_type, pii_state, buyer_data_status, buyer_fields_masked, return_open, return_status, pii_purged_at';
 const SHOP_COLS = 'id, shop_id, shop_name, region, status, status_reason, access_expires_at, refresh_expires_at, connected_at';
 const ACTIVE = ['AWAITING_SHIPMENT', 'PARTIALLY_SHIPPING', 'AWAITING_COLLECTION', 'IN_TRANSIT', 'DELIVERED'];
 const STATUS_LABEL: Record<string, string> = {
@@ -43,8 +43,7 @@ type LineItem = { sku_id: string; seller_sku: string; product_name: string; sku_
 type Shop = { id: string; shop_id: string; shop_name: string | null; region: string | null; status: string; status_reason: string | null; access_expires_at: string | null };
 type Order = {
   order_id: string; shop_id: string; status: string; tts_create_time: string | null; line_items: LineItem[];
-  currency: string | null; total_amount: number | null; sub_total: number | null; net_settlement: number | null;
-  fin_commission: number | null; fin_affiliate: number | null; fin_sst: number | null; fin_fee_tax: number | null;
+  currency: string | null; total_amount: number | null; sub_total: number | null;
   buyer_data_status: string | null; buyer_fields_masked: Record<string, boolean> | null; fulfillment_type: string | null;
   recipient_state: string | null; recipient_city: string | null; shipping_provider: string | null; tracking_number: string | null;
   package_ids: string[]; return_open: boolean; pii_purged_at: string | null; pii_state: string; shipping_type: string | null;
@@ -161,20 +160,6 @@ export default function CustomerTikTok() {
     setReveal({ order, pii: (data as any)?.pii || {} });
   };
 
-  const openLabel = async (order: Order) => {
-    setBusy(`lb-${order.order_id}`);
-    const { data, error } = await supabase.functions.invoke('tiktok-label', { body: { order_id: order.order_id } });
-    setBusy(null);
-    if (error) {
-      const code = await invokeError(error);
-      toast.error(code === 'no_package_yet' || code === 'label_not_ready'
-        ? 'Label belum tersedia — atur penghantaran (Arrange Shipment) di TikTok Seller Center dahulu.'
-        : `Gagal dapatkan label: ${code}`);
-      return;
-    }
-    window.open((data as any).doc_url, '_blank', 'noopener');
-  };
-
   const shops = shopsQ.data || [];
   const needsReauth = shops.filter((s) => s.status === 'needs_reauth');
   const expiring = shops.filter((s) => s.status === 'active' && (s.status_reason || '').startsWith('auth_expiring'));
@@ -197,7 +182,7 @@ export default function CustomerTikTok() {
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
           Polisi TikTok: data pembeli hanya untuk proses order itu. <b>Dilarang</b> hubungi pembeli di luar TikTok (WhatsApp, call, SMS) atau simpan dalam senarai pelanggan.
-          Data dipadam automatik selepas order selesai/batal dan tempoh return tamat. Stok tidak ditolak automatik — buat Stock Out seperti biasa.
+          Data dipadam automatik selepas order selesai/batal dan tempoh return tamat. Atur penghantaran & cetak label di TikTok Seller Center. Stok tidak ditolak automatik — buat Stock Out seperti biasa.
         </span>
       </div>
 
@@ -364,10 +349,6 @@ export default function CustomerTikTok() {
                         </td>
                         <td className="py-2 pr-3 text-right">
                           <div>{formatRM(Number(o.sub_total ?? o.total_amount ?? 0))}</div>
-                          {o.net_settlement != null && <div className="text-xs font-medium text-emerald-700">Net {formatRM(Number(o.net_settlement))}</div>}
-                          {o.fin_commission != null && Number(o.fin_commission) !== 0 && <div className="text-[11px] text-muted-foreground">Komisen {formatRM(Math.abs(Number(o.fin_commission)))}</div>}
-                          {o.fin_affiliate != null && Number(o.fin_affiliate) !== 0 && <div className="text-[11px] text-muted-foreground">Affiliate {formatRM(Math.abs(Number(o.fin_affiliate)))}</div>}
-                          {o.fin_sst != null && Number(o.fin_sst) !== 0 && <div className="text-[11px] text-muted-foreground">SST {formatRM(Math.abs(Number(o.fin_sst)))}</div>}
                         </td>
                         <td className="py-2 pr-3 text-xs">
                           <div>{o.shipping_provider || '—'}</div>
@@ -385,11 +366,6 @@ export default function CustomerTikTok() {
                             ) : ACTIVE.includes(o.status) && o.pii_state === 'none' ? (
                               <span className="text-xs text-muted-foreground">Alamat belum tersedia</span>
                             ) : null}
-                            {ACTIVE.includes(o.status) && (o.package_ids || []).length > 0 && (
-                              <Button size="sm" variant="outline" onClick={() => openLabel(o)} disabled={busy === `lb-${o.order_id}`}>
-                                {busy === `lb-${o.order_id}` ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <FileDown className="mr-1 h-3.5 w-3.5" />}Label
-                              </Button>
-                            )}
                           </div>
                         </td>
                       </tr>
