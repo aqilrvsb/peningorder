@@ -71,7 +71,7 @@ function BuyerCell({ o, v, f, loading }: { o: Order; v?: PiiView; f: 'name' | 'p
   if (fv?.value && !fv.masked) return <span className="select-none whitespace-pre-wrap break-words">{fv.value}</span>;
   if (fv?.value && fv.masked) {
     return (
-      <span className="select-none break-words">
+      <span className="select-none break-all">
         {fv.value}
         <span className="block text-[10px] text-muted-foreground">Disembunyikan oleh TikTok</span>
       </span>
@@ -354,9 +354,9 @@ export default function CustomerTikTok() {
                       <th className="py-2 pr-3">Status</th>
                       <th className="py-2 pr-3">Nama</th>
                       <th className="py-2 pr-3">No. Telefon</th>
-                      <th className="py-2 pr-3 min-w-[200px]">Alamat</th>
+                      <th className="py-2 pr-3 w-[260px]">Alamat</th>
                       <th className="py-2 pr-3">Produk (SKU × qty)</th>
-                      <th className="py-2 pr-3 text-right">Harga jual (seunit)</th>
+                      <th className="py-2 pr-3 text-right whitespace-nowrap">Harga jual (seunit)</th>
                       <th className="py-2 pr-3 text-right">Jumlah</th>
                       <th className="py-2 pr-3">Kurier / Tracking</th>
                     </tr>
@@ -381,7 +381,7 @@ export default function CustomerTikTok() {
                         </td>
                         <td className="py-2 pr-3 text-xs"><BuyerCell o={o} v={v} f="name" loading={piiQ.isLoading} /></td>
                         <td className="py-2 pr-3 text-xs whitespace-nowrap"><BuyerCell o={o} v={v} f="phone" loading={piiQ.isLoading} /></td>
-                        <td className="py-2 pr-3 text-xs">
+                        <td className="py-2 pr-3 text-xs w-[260px] max-w-[260px]">
                           <BuyerCell o={o} v={v} f="address" loading={piiQ.isLoading} />
                           {(o.recipient_city || o.recipient_state) && (
                             <div className="mt-0.5 text-[11px] text-muted-foreground">{[o.recipient_city, o.recipient_state].filter(Boolean).join(', ')}</div>
@@ -389,9 +389,12 @@ export default function CustomerTikTok() {
                         </td>
                         <td className="py-2 pr-3">
                           {items.map((li, i) => (
-                            <div key={i} className="h-10 text-xs">
-                              <div><span className="font-mono font-semibold">{li.seller_sku || li.sku_id}</span> × <b>{li.qty}</b></div>
-                              <div className="max-w-[240px] truncate text-muted-foreground" title={`${li.product_name}${li.sku_name ? ` (${li.sku_name})` : ''}`}>
+                            <div key={i} className="h-10 w-[280px] text-xs">
+                              <div className="flex items-baseline gap-1">
+                                <span className="truncate font-mono font-semibold" title={li.seller_sku || li.sku_id}>{li.seller_sku || li.sku_id}</span>
+                                <span className="shrink-0">× <b>{li.qty}</b></span>
+                              </div>
+                              <div className="truncate text-muted-foreground" title={`${li.product_name}${li.sku_name ? ` (${li.sku_name})` : ''}`}>
                                 {li.product_name}{li.sku_name ? ` (${li.sku_name})` : ''}
                               </div>
                             </div>
