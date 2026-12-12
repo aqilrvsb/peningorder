@@ -70,3 +70,15 @@ export function returnEvent(returnStatus: string, returnType: string): { open: b
   if (/_CANCEL$/.test(s) || /REQUEST_REJECT$/.test(s)) return { open: false, completed: false };
   return { open: true, completed: false };
 }
+
+/** Test shops (config: platform_secrets key "tiktok_test_shops" = {shop_ids:[], names:[]}) are synced
+ *  into Customer TikTok but never mirrored into the tenant's sales reports. Exact id / exact name only. */
+export function isTestShop(
+  shop: { shop_id: string; shop_name: string | null },
+  cfg: { shop_ids?: string[]; names?: string[] } | null | undefined,
+): boolean {
+  if (!cfg) return false;
+  if ((cfg.shop_ids || []).map(String).includes(String(shop.shop_id))) return true;
+  const n = String(shop.shop_name || "").trim().toLowerCase();
+  return !!n && (cfg.names || []).some((x) => String(x).trim().toLowerCase() === n);
+}

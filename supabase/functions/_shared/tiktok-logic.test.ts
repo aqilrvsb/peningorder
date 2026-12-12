@@ -1,7 +1,7 @@
 // TikTok order lifecycle rules: mirror status, purge timing, reveal gate, log redaction. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mirrorStatus, purgeAfter, isPurgeDue, canReveal, redactPayload } from './tiktok-logic.ts';
+import { mirrorStatus, purgeAfter, isPurgeDue, canReveal, redactPayload, isTestShop } from './tiktok-logic.ts';
 
 const DAY = 864e5;
 
@@ -100,4 +100,15 @@ test('returnEvent: refund completed closes the case as a Return; cancel/reject c
   assert.deepEqual(returnEvent('REFUND_OR_RETURN_REQUEST_REJECT', 'REFUND'), { open: false, completed: false });
   assert.deepEqual(returnEvent('REPLACEMENT_REQUEST_COMPLETE', 'REPLACEMENT'), { open: false, completed: false });
   assert.deepEqual(returnEvent('', ''), { open: true, completed: false });
+});
+
+// Test shops (e.g. the TikTok Development Shop) must never reach the tenant's real sales reports.
+test('isTestShop: by shop id or exact name (case/space-insensitive); empty config = none', () => {
+  const cfg = { shop_ids: ['111'], names: ['PeningOrder Test Shop'] };
+  assert.equal(isTestShop({ shop_id: '111', shop_name: 'Anything' }, cfg), true);
+  assert.equal(isTestShop({ shop_id: '222', shop_name: '  peningorder test shop ' }, cfg), true);
+  assert.equal(isTestShop({ shop_id: '222', shop_name: 'COSRX Official' }, cfg), false);
+  assert.equal(isTestShop({ shop_id: '222', shop_name: 'My Test Shop Ltd' }, cfg), false); // no partial match
+  assert.equal(isTestShop({ shop_id: '111', shop_name: null }, null), false);
+  assert.equal(isTestShop({ shop_id: '111', shop_name: null }, {}), false);
 });

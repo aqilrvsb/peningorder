@@ -6,7 +6,7 @@
 
 import { ttsCall, ttsToken, mapOrder, buildMirror } from "./tiktok-api.ts";
 import { decryptPii, encryptPii } from "./tiktok-crypto.ts";
-import { isTerminal, normStatus, purgeAfter } from "./tiktok-logic.ts";
+import { isTerminal, isTestShop, normStatus, purgeAfter } from "./tiktok-logic.ts";
 
 export type Env = { appKey: string; appSecret: string; serviceId: string; piiKey: string };
 
@@ -91,19 +91,24 @@ export async function accessTokenFor(admin: any, shop: any, env: Env): Promise<{
 
 /** Per-tenant context the order upsert needs (loaded once per worker run per owner). */
 export async function tenantCtx(admin: any, ownerUserId: string) {
-  const [{ data: prof }, { data: st }, { data: bundles }] = await Promise.all([
+  const [{ data: prof }, { data: st }, { data: bundles }, { data: tcfg }] = await Promise.all([
     admin.from("profiles").select("idstaff").eq("id", ownerUserId).maybeSingle(),
     admin.from("tiktok_settings").select("return_window_days").eq("owner_user_id", ownerUserId).maybeSingle(),
     admin.from("logistic_bundles").select("sku, base_cost").eq("owner_user_id", ownerUserId),
+    admin.from("platform_secrets").select("value").eq("key", "tiktok_test_shops").maybeSingle(),
   ]);
   const bundleCostBySku: Record<string, number> = {};
   for (const b of bundles ?? []) if (b?.sku) bundleCostBySku[String(b.sku)] = Number(b.base_cost) || 0;
-  return { hqIdstaff: String(prof?.idstaff || "HQ"), windowDays: Number(st?.return_window_days) || 15, bundleCostBySku };
+  return {
+    hqIdstaff: String(prof?.idstaff || "HQ"), windowDays: Number(st?.return_window_days) || 15, bundleCostBySku,
+    testShops: (tcfg?.value ?? null) as { shop_ids?: string[]; names?: string[] } | null,
+  };
 }
 
 /** Store one Get Order Detail result: tiktok_orders (PII encrypted) + the anonymised mirror. */
 export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
   env: Env; hqIdstaff: string; windowDays: number; bundleCostBySku: Record<string, number>;
+  testShops?: { shop_ids?: string[]; names?: string[] } | null;
 }): Promise<{ order_id: string; status: string; mirrored: boolean }> {
   const { row, pii, masked, buyer } = mapOrder(detail);
   if (!row.order_id) throw new Error("order without id");
@@ -141,7 +146,8 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
   const { error } = await admin.from("tiktok_orders").upsert(rec, { onConflict: "order_id" });
   if (error) throw new Error(`save order: ${error.message}`);
 
-  const mirror = buildMirror(row, {
+  // a test shop (e.g. the TikTok Development Shop) never reaches the tenant's real sales reports
+  const mirror = isTestShop(shop, ctx.testShops) ? null : buildMirror(row, {
     ownerUserId: shop.owner_user_id, hqIdstaff: ctx.hqIdstaff, bundleCostBySku: ctx.bundleCostBySku,
     returnCompleted: !!prev?.return_completed, returnClosedAt: prev?.return_closed_at ?? null,
   });
