@@ -39,6 +39,18 @@ PeningOrder **never stores a masked value** and never overwrites a stored real v
 orders show "Disembunyikan oleh TikTok (TikTok Shipping)". The
 encrypt-and-purge path below applies only to unmasked values (seller shipping, `shipping_type = SELLER`).
 
+## 2a. Access scopes
+
+| Scope | Used by PeningOrder for |
+|---|---|
+| `seller.authorization.info` (Shop Authorized Information) | Get Authorized Shops 202309 at connect: shop id, cipher, name, region, code |
+| `seller.order.info` (Order Information) | Get Order Detail 202507 (every sync) and Search Orders 202309 (one-time open-order backfill at connect) |
+| `seller.fulfillment.basic`, `seller.logistics` | Granted, but no endpoint is called. Shipment arrangement and labels are done in Seller Center; tracking number and provider come from the order detail |
+| `seller.finance.info` | Granted, but no endpoint is called and no finance data is fetched or stored |
+
+The exact scopes TikTok granted are logged (scope names only) with each connect attempt, together with the step that
+failed, if any. Tokens, auth codes and buyer data are never logged.
+
 ## 3. Flow
 
 ```

@@ -15,16 +15,23 @@ serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
   const admin = adminClient();
+  // diagnostics for a failed connect: which step/endpoint failed + the scopes TikTok granted.
+  // Never tokens, codes or buyer data.
+  let stage = "auth";
+  let grantedScopes: string[] | null = null;
+  let callerInfo: { owner: string; by: string } | null = null;
   try {
     const caller = await getCaller(req, admin);
     if (!caller) return json(401, { error: "not_authenticated" });
     if (!caller.roles.includes("client")) return json(403, { error: "owner_only" });
+    callerInfo = { owner: caller.owner, by: caller.userId };
     const body = await req.json().catch(() => ({}));
     const code = String(body?.code || "");
     const state = String(body?.state || "");
     if (!code || !state) return json(400, { error: "code_and_state_required" });
 
     // single use: claim the state atomically
+    stage = "claim_state";
     const { data: claimed } = await admin.from("tiktok_oauth_states")
       .update({ used_at: new Date().toISOString() })
       .eq("state", state).is("used_at", null).gt("expires_at", new Date().toISOString())
@@ -33,11 +40,15 @@ serve(async (req) => {
     if (claimed.owner_user_id !== caller.owner) return json(403, { error: "state_owner_mismatch" });
 
     const env = ttsEnv();
+    stage = "GET /api/v2/token/get";
     const tok = await ttsToken("get", env.appKey, env.appSecret, code);
+    grantedScopes = Array.isArray(tok?.granted_scopes) ? tok.granted_scopes.map(String) : null;
+    stage = "GET /authorization/202309/shops";
     const shopsData = await ttsCall({ appKey: env.appKey, appSecret: env.appSecret, accessToken: tok.access_token, path: "/authorization/202309/shops" });
     const shops: any[] = Array.isArray(shopsData?.shops) ? shopsData.shops : [];
     if (!shops.length) return json(400, { error: "no_authorized_shops" });
 
+    stage = "save_shops";
     const saved: any[] = [];
     const conflicts: string[] = [];
     for (const s of shops) {
@@ -56,7 +67,9 @@ serve(async (req) => {
       saved.push(res.data);
     }
     if (!saved.length) return json(409, { error: "shop_connected_to_another_account", conflicts });
+    stage = "save_tokens";
     await saveTokens(admin, saved, tok);
+    stage = "backfill";
 
     // one-time backfill of OPEN orders only
     let backfill = 0;
@@ -84,11 +97,15 @@ serve(async (req) => {
     }
 
     await admin.from("ops_automation_log").insert({ job: "tiktok-oauth", dry: false, summary: {
-      action: "connect", owner: caller.owner, by: caller.userId, shops: saved.map((s) => s.shop_id), conflicts, backfill, backfillErrors,
+      action: "connect", owner: caller.owner, by: caller.userId, shops: saved.map((s) => s.shop_id), granted_scopes: grantedScopes,
+      conflicts, backfill, backfillErrors,
     } });
     return json(200, { shops: saved.map((s) => ({ shop_id: s.shop_id, shop_name: s.shop_name, region: s.region })), conflicts, backfill, backfillErrors });
   } catch (e) {
-    await admin.from("ops_automation_log").insert({ job: "tiktok-oauth", dry: false, summary: { action: "connect", error: errText(e) } });
+    await admin.from("ops_automation_log").insert({ job: "tiktok-oauth", dry: false, summary: {
+      action: "connect", failed_at: stage, error: errText(e), tts_code: (e as any)?.code ?? null,
+      granted_scopes: grantedScopes, owner: callerInfo?.owner ?? null, by: callerInfo?.by ?? null,
+    } });
     return json(500, { error: errText(e) });
   }
 });

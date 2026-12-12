@@ -71,14 +71,16 @@ export function returnEvent(returnStatus: string, returnType: string): { open: b
   return { open: true, completed: false };
 }
 
-/** Test shops (config: platform_secrets key "tiktok_test_shops" = {shop_ids:[], names:[]}) are synced
- *  into Customer TikTok but never mirrored into the tenant's sales reports. Exact id / exact name only. */
+/** Test shops are synced into Customer TikTok but never mirrored into the tenant's sales reports:
+ *  any TikTok sandbox shop (name starts with "SANDBOX_"), plus an exact shop id / exact name from the
+ *  config (platform_secrets key "tiktok_test_shops" = {shop_ids:[], names:[]}). */
 export function isTestShop(
   shop: { shop_id: string; shop_name: string | null },
   cfg: { shop_ids?: string[]; names?: string[] } | null | undefined,
 ): boolean {
+  const n = String(shop.shop_name || "").trim().toLowerCase();
+  if (n.startsWith("sandbox_")) return true;
   if (!cfg) return false;
   if ((cfg.shop_ids || []).map(String).includes(String(shop.shop_id))) return true;
-  const n = String(shop.shop_name || "").trim().toLowerCase();
   return !!n && (cfg.names || []).some((x) => String(x).trim().toLowerCase() === n);
 }

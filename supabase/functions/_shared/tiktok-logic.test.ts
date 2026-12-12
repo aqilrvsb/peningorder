@@ -112,3 +112,9 @@ test('isTestShop: by shop id or exact name (case/space-insensitive); empty confi
   assert.equal(isTestShop({ shop_id: '111', shop_name: null }, null), false);
   assert.equal(isTestShop({ shop_id: '111', shop_name: null }, {}), false);
 });
+
+test('isTestShop: TikTok sandbox shops (name starts with "SANDBOX_") are always test shops, even without config', () => {
+  assert.equal(isTestShop({ shop_id: '999', shop_name: 'SANDBOX_MY0000000000000000001' }, null), true);
+  assert.equal(isTestShop({ shop_id: '999', shop_name: 'sandbox_my0000000000000000001' }, {}), true);
+  assert.equal(isTestShop({ shop_id: '999', shop_name: 'My SANDBOX_ Shop' }, null), false); // prefix only
+});
