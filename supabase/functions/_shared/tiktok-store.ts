@@ -6,7 +6,7 @@
 
 import { ttsCall, ttsToken, mapOrder, buildMirror } from "./tiktok-api.ts";
 import { decryptPii, encryptPii } from "./tiktok-crypto.ts";
-import { isTerminal, isTestShop, normStatus, purgeAfter } from "./tiktok-logic.ts";
+import { isTerminal, isTestShop, mergePiiBlob, normStatus, purgeAfter } from "./tiktok-logic.ts";
 
 export type Env = { appKey: string; appSecret: string; serviceId: string; piiKey: string };
 
@@ -110,7 +110,7 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
   env: Env; hqIdstaff: string; windowDays: number; bundleCostBySku: Record<string, number>;
   testShops?: { shop_ids?: string[]; names?: string[] } | null;
 }): Promise<{ order_id: string; status: string; mirrored: boolean }> {
-  const { row, pii, masked, buyer } = mapOrder(detail);
+  const { row, pii, masked, buyer, maskedDisplay } = mapOrder(detail);
   if (!row.order_id) throw new Error("order without id");
   const { data: prev } = await admin.from("tiktok_orders")
     .select("pii_purged_at, pii_ciphertext, pii_iv, pii_state, terminal_at, return_open, return_completed, return_closed_at, cp_id")
@@ -129,17 +129,19 @@ export async function upsertOrder(admin: any, shop: any, detail: any, ctx: {
   };
   if (prev?.pii_purged_at) {
     rec.pii_state = "purged"; // never store again after the purge
-  } else if (pii) {
+  } else if (pii || Object.keys(maskedDisplay).length) {
     if (!ctx.env.piiKey) throw new Error("TIKTOK_PII_KEY not configured — refusing to store buyer data");
-    // A partly masked refresh must not wipe real values we already hold: merge over the stored copy.
-    let merged = pii;
+    // One encrypted blob: real values (merged over the stored copy, never replaced by masked ones)
+    // + TikTok's masked strings under m_* keys for the list view. Same purge for both.
+    let prevBlob: Record<string, string> | null = null;
     if (prev?.pii_ciphertext && prev?.pii_iv) {
-      try { merged = { ...(await decryptPii(prev.pii_ciphertext, prev.pii_iv, ctx.env.piiKey, row.order_id)), ...pii }; } catch { /* keep new */ }
+      try { prevBlob = await decryptPii(prev.pii_ciphertext, prev.pii_iv, ctx.env.piiKey, row.order_id); } catch { /* keep new */ }
     }
-    const enc = await encryptPii(merged, ctx.env.piiKey, row.order_id);
+    const blob = mergePiiBlob(prevBlob, pii, maskedDisplay);
+    const enc = await encryptPii(blob, ctx.env.piiKey, row.order_id);
     rec.pii_ciphertext = enc.ciphertext;
     rec.pii_iv = enc.iv;
-    rec.pii_state = "stored";
+    rec.pii_state = Object.keys(blob).some((k) => !k.startsWith("m_")) ? "stored" : "masked";
   } else if (!prev?.pii_ciphertext) {
     rec.pii_state = masked ? "masked" : "none";
   }

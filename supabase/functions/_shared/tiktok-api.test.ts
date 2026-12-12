@@ -78,8 +78,8 @@ test('mapOrder: one line item = one unit, grouped by SKU; PII kept apart from th
   assert.deepEqual(m.row.package_ids, ['P1']);
   assert.equal(m.row.tts_create_time, new Date(1797036000 * 1000).toISOString());
   assert.deepEqual(m.row.line_items, [
-    { sku_id: 'SKU1', seller_sku: 'AJ-4', product_name: 'Produk A', sku_name: '4 kotak', qty: 2, unit_price: 50, package_id: 'P1' },
-    { sku_id: 'SKU2', seller_sku: 'GF-1', product_name: 'Produk B', sku_name: '1', qty: 1, unit_price: 20, package_id: 'P1' },
+    { sku_id: 'SKU1', seller_sku: 'AJ-4', product_name: 'Produk A', sku_name: '4 kotak', qty: 2, unit_price: 50, original_price: null, package_id: 'P1' },
+    { sku_id: 'SKU2', seller_sku: 'GF-1', product_name: 'Produk B', sku_name: '1', qty: 1, unit_price: 20, original_price: null, package_id: 'P1' },
   ]);
   assert.deepEqual(m.pii, { name: 'Ali Test', phone: '(+60)120000000', full_address: 'No 1 Jalan Ujian, 50000 KL', address_detail: 'No 1', postal_code: '50000' });
   const rowText = JSON.stringify(m.row);
@@ -175,4 +175,23 @@ test('mapOrder exposes buyer data status and never puts values in the flags', ()
   assert.equal(m.buyer.status, 'masked');
   assert.ok(!JSON.stringify(m.buyer).includes('***'));
   assert.equal(mapOrder(detail).buyer.status, 'full');
+});
+
+// Owner 12/12: list shows masked strings as TikTok sent them (display only, never treated as PII)
+test('mapOrder: masked strings come back as maskedDisplay, never in pii', () => {
+  const m = mapOrder({ ...detail, recipient_address: { ...detail.recipient_address,
+    name: 'M***', phone_number: '(+60)1*****89', full_address: 'No *** Jalan ***, 50000 KL' } });
+  assert.deepEqual(m.maskedDisplay, { name: 'M***', phone: '(+60)1*****89', address: 'No *** Jalan ***, 50000 KL' });
+  assert.equal(m.pii?.name, undefined);
+  const clear = mapOrder(detail);
+  assert.deepEqual(clear.maskedDisplay, {});
+  // address falls back to a masked address_detail when full_address is empty
+  const d2 = mapOrder({ ...detail, recipient_address: { ...detail.recipient_address, full_address: '', address_detail: 'No ***' } });
+  assert.equal(d2.maskedDisplay.address, 'No ***');
+});
+
+test('mapOrder: line items keep original_price next to sale_price', () => {
+  const m = mapOrder({ ...detail, line_items: [{ ...detail.line_items[0], original_price: '60.00' }] });
+  assert.equal(m.row.line_items[0].unit_price, 50);
+  assert.equal(m.row.line_items[0].original_price, 60);
 });

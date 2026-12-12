@@ -85,7 +85,7 @@ export default function PrivacyPolicy() {
             <li>The recipient's name, phone number and address are encrypted with AES-256-GCM before they are stored. The encryption key is kept separately from the database.</li>
             <li>TikTok Shop access tokens are stored in an encrypted secrets vault.</li>
             <li>All data travels over HTTPS (TLS).</li>
-            <li>Only the seller's owner, admins and logistics staff can reveal a recipient's details, and only while the order is still active. Each reveal is logged without the personal data itself.</li>
+            <li>Only the seller's owner, admins and logistics staff can see a recipient's details, and only while the order is still active. Each view is logged without the personal data itself.</li>
             <li>Every seller's data is isolated from other sellers by database row-level security.</li>
           </ul>
         </Section>

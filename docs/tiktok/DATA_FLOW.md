@@ -35,9 +35,11 @@ the module records orders and customers: order and status sync. For each order P
 saying which fields were masked or empty (`buyer_data_status` = full / partial / masked / pending, plus
 `buyer_fields_masked` = {name, phone, address}: true/false). Those flags are not personal data and are kept
 after the purge; they let the seller see how many orders arrive with full vs masked data.
-PeningOrder **never stores a masked value** and never overwrites a stored real value with a masked one; such
-orders show "Disembunyikan oleh TikTok (TikTok Shipping)". The
-encrypt-and-purge path below applies only to unmasked values (seller shipping, `shipping_type = SELLER`).
+A masked value is **never treated as real buyer data** and never overwrites a stored real value. So that the
+order list can show what TikTok sent (e.g. "M***", "(+60)1*****89") with the note "Disembunyikan oleh TikTok",
+the masked strings are kept inside the same encrypted record under separate display keys (`m_name`, `m_phone`,
+`m_address`). They follow exactly the same purge and 120-day backstop as real values. Real (unmasked) values
+are only ever present for seller-shipping orders (`shipping_type = SELLER`).
 
 ## 2a. Access scopes
 
@@ -82,7 +84,7 @@ All data is in the PeningOrder Supabase Postgres database, region **ap-southeast
 | `customer_purchases` (mirror row `TT-<order id>`) | order id, amounts, unit count, product cost, state/city, buyer `user_id` — for the seller's sales reports | a database trigger forces name/phone/address/postcode to NULL and disables notifications for every marketplace row |
 | `tiktok_order_queue`, `tiktok_oauth_states` | order ids to fetch; OAuth state values | service_role only |
 | `webhook_logs` | webhook body with every recipient/buyer/address/phone/email/name field replaced by `[redacted]` | admin only |
-| `ops_automation_log` | job counts; PII reveals as *order id + user id + number of fields* | admin only |
+| `ops_automation_log` | job counts; each list page that returned real buyer values as *user id + order ids* (never the values) | admin only |
 
 ## 5. Encryption
 
@@ -100,9 +102,13 @@ All data is in the PeningOrder Supabase Postgres database, region **ap-southeast
   caller's own tenant (`tenant_owner()`).
 - Roles: only the seller's **owner** and **logistic staff** can see TikTok orders. Marketers, HR and other
   tenants cannot.
-- "Lihat alamat" calls `tiktok-pii-view`, which checks the role and tenant, allows **active orders only**
-  (awaiting shipment → delivered), decrypts one order server-side and logs the access (no PII in the log).
-- After the purge the screen shows "Data pembeli telah dipadam (polisi TikTok)".
+- The order list (Logistic → Customer TikTok) shows Nama / No. Telefon / Alamat columns. Buyer data is not part
+  of the list query: for the **visible page only** (50 orders, at most 100 per call) the browser calls
+  `tiktok-pii-view`, which checks the role and tenant and decrypts server-side. Real values are returned
+  **only for active orders** (awaiting shipment → delivered, or an open return); completed/cancelled orders
+  show "Order selesai". UNPAID / ON_HOLD orders show "Menunggu" (TikTok sends no address yet); purged orders
+  show "Dipadam". Every call that returns a real value is logged as user id + order ids, never the values.
+- The buyer cells cannot be text-selected. There is no export, print or copy action for them.
 - No export of buyer phone/address, no copy-to-WhatsApp, no customer list or repeat-buyer history is built
   from TikTok data. TikTok mirror rows are excluded from Leads/Prospects, Notification (WhatsApp) lists,
   COD/Logistic lists and phone matching.

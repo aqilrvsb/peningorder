@@ -84,3 +84,59 @@ export function isTestShop(
   if ((cfg.shop_ids || []).map(String).includes(String(shop.shop_id))) return true;
   return !!n && (cfg.names || []).some((x) => String(x).trim().toLowerCase() === n);
 }
+
+// ------------------------------------------------------------------ buyer data in the list view
+// Encrypted blob layout: real values under name / phone / full_address / address_detail / postal_code,
+// TikTok's masked strings (display only, never treated as PII) under m_name / m_phone / m_address.
+const REAL_FOR: Record<"name" | "phone" | "address", string[]> = {
+  name: ["name"], phone: ["phone"], address: ["full_address", "address_detail"],
+};
+
+/** Merge a fresh sync into the stored blob: real values merge over the stored copy and are never
+ *  replaced by masked ones; a masked display string is kept only for a field with no real value. */
+export function mergePiiBlob(
+  prev: Record<string, string> | null,
+  pii: Record<string, string> | null,
+  maskedDisplay: { name?: string; phone?: string; address?: string },
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(prev ?? {})) if (!k.startsWith("m_") && v) out[k] = v;
+  for (const [k, v] of Object.entries(pii ?? {})) if (v) out[k] = v;
+  for (const f of ["name", "phone", "address"] as const) {
+    if (REAL_FOR[f].some((k) => out[k])) continue;
+    const m = maskedDisplay[f] ?? prev?.[`m_${f}`];
+    if (m) out[`m_${f}`] = m;
+  }
+  return out;
+}
+
+export type FieldView = { value: string | null; masked: boolean; hidden: boolean };
+export type PiiView = {
+  order_id: string; state: "pending" | "purged" | "ok"; revealed: boolean;
+  fields?: { name: FieldView; phone: FieldView; address: FieldView };
+};
+
+/** What the Customer TikTok list may show for one order. Real values only while the order is active
+ *  (or has an open return); masked strings may always be shown; nothing while pending or after the purge. */
+export function piiView(
+  o: { order_id: string; status: string; pii_purged_at: string | null; return_open: boolean },
+  blob: Record<string, string> | null,
+): PiiView {
+  if (o.pii_purged_at) return { order_id: o.order_id, state: "purged", revealed: false };
+  const st = normStatus(o.status);
+  if (st === "UNPAID" || st === "ON_HOLD") return { order_id: o.order_id, state: "pending", revealed: false };
+  const revealable = ACTIVE.has(st) || !!o.return_open;
+  let revealed = false;
+  const field = (f: "name" | "phone" | "address"): FieldView => {
+    const real = REAL_FOR[f].map((k) => blob?.[k]).find(Boolean) ?? null;
+    if (real) {
+      if (!revealable) return { value: null, masked: false, hidden: true };
+      revealed = true;
+      return { value: real, masked: false, hidden: false };
+    }
+    const m = blob?.[`m_${f}`] ?? null;
+    return m ? { value: m, masked: true, hidden: false } : { value: null, masked: false, hidden: false };
+  };
+  const fields = { name: field("name"), phone: field("phone"), address: field("address") };
+  return { order_id: o.order_id, state: "ok", revealed, fields };
+}

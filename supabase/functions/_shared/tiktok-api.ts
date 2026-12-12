@@ -106,7 +106,10 @@ const iso = (sec: unknown): string | null => (num(sec) ? new Date(Number(sec) * 
 export const dateMyt = (isoTime: string | null): string | null =>
   isoTime ? new Date(Date.parse(isoTime) + 8 * 36e5).toISOString().slice(0, 10) : null;
 
-export type LineItem = { sku_id: string; seller_sku: string; product_name: string; sku_name: string; qty: number; unit_price: number | null; package_id: string | null };
+export type LineItem = {
+  sku_id: string; seller_sku: string; product_name: string; sku_name: string; qty: number;
+  unit_price: number | null; original_price: number | null; package_id: string | null;
+};
 export type OrderRow = {
   order_id: string; status: string; tts_create_time: string | null; tts_update_time: string | null;
   line_items: LineItem[]; currency: string | null; total_amount: number | null; sub_total: number | null; shipping_fee: number | null;
@@ -135,7 +138,11 @@ export function buyerData(status: unknown, ra: any): BuyerData {
 
 /** Get Order Detail (202507) → the stored row + the PII to encrypt. No line_items quantity in the
  *  schema: each line item is one unit, so identical SKUs are grouped and counted. */
-export function mapOrder(d: any): { row: OrderRow; pii: Record<string, string> | null; masked: boolean; buyer: BuyerData } {
+export type MaskedDisplay = { name?: string; phone?: string; address?: string };
+
+export function mapOrder(d: any): {
+  row: OrderRow; pii: Record<string, string> | null; masked: boolean; buyer: BuyerData; maskedDisplay: MaskedDisplay;
+} {
   const items: LineItem[] = [];
   const byKey = new Map<string, LineItem>();
   for (const li of Array.isArray(d?.line_items) ? d.line_items : []) {
@@ -145,7 +152,7 @@ export function mapOrder(d: any): { row: OrderRow; pii: Record<string, string> |
     const it: LineItem = {
       sku_id: String(li?.sku_id ?? ""), seller_sku: String(li?.seller_sku ?? ""),
       product_name: String(li?.product_name ?? ""), sku_name: String(li?.sku_name ?? ""),
-      qty: 1, unit_price: num(li?.sale_price), package_id: li?.package_id ? String(li.package_id) : null,
+      qty: 1, unit_price: num(li?.sale_price), original_price: num(li?.original_price), package_id: li?.package_id ? String(li.package_id) : null,
     };
     byKey.set(key, it);
     items.push(it);
@@ -183,21 +190,23 @@ export function mapOrder(d: any): { row: OrderRow; pii: Record<string, string> |
   // Recipient Information Redaction (Order API overview): TikTok masks name/phone/address with "*"
   // for FULFILLMENT_BY_TIKTOK and for seller-fulfilled orders on TikTok shipping. A masked value is
   // never stored as PII (and never overwrites a stored real value — see upsertOrder).
+  // The masked strings themselves are kept apart (maskedDisplay) for the list view only.
   const pii: Record<string, string> = {};
+  const maskedDisplay: MaskedDisplay = {};
   let masked = false;
-  const put = (k: string, v: unknown) => {
+  const put = (k: string, v: unknown, disp?: keyof MaskedDisplay) => {
     const s = String(v ?? "").trim();
     if (!s) return;
-    if (s.includes("*")) { masked = true; return; }
+    if (s.includes("*")) { masked = true; if (disp && !maskedDisplay[disp]) maskedDisplay[disp] = s; return; }
     pii[k] = s;
   };
-  put("name", ra?.name);
-  put("phone", ra?.phone_number);
-  put("full_address", ra?.full_address);
-  put("address_detail", ra?.address_detail);
+  put("name", ra?.name, "name");
+  put("phone", ra?.phone_number, "phone");
+  put("full_address", ra?.full_address, "address");
+  put("address_detail", ra?.address_detail, "address");
   put("postal_code", ra?.postal_code);
   const hasPii = !!(pii.name || pii.phone || pii.full_address);
-  return { row, pii: hasPii ? pii : null, masked, buyer: buyerData(d?.status, ra) };
+  return { row, pii: hasPii ? pii : null, masked, buyer: buyerData(d?.status, ra), maskedDisplay };
 }
 
 /** Anonymised customer_purchases row (sales reports only, credited to HQ). Never Pending,

@@ -1,7 +1,7 @@
 // TikTok order lifecycle rules: mirror status, purge timing, reveal gate, log redaction. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mirrorStatus, purgeAfter, isPurgeDue, canReveal, redactPayload, isTestShop } from './tiktok-logic.ts';
+import { mirrorStatus, purgeAfter, isPurgeDue, canReveal, redactPayload, isTestShop, mergePiiBlob, piiView } from './tiktok-logic.ts';
 
 const DAY = 864e5;
 
@@ -117,4 +117,43 @@ test('isTestShop: TikTok sandbox shops (name starts with "SANDBOX_") are always 
   assert.equal(isTestShop({ shop_id: '999', shop_name: 'SANDBOX_MY0000000000000000001' }, null), true);
   assert.equal(isTestShop({ shop_id: '999', shop_name: 'sandbox_my0000000000000000001' }, {}), true);
   assert.equal(isTestShop({ shop_id: '999', shop_name: 'My SANDBOX_ Shop' }, null), false); // prefix only
+});
+
+// Encrypted blob: real values (name/phone/full_address/address_detail/postal_code) + masked display
+// strings under separate m_* keys. Real values are never overwritten by masked ones.
+test('mergePiiBlob: real values merge over the stored copy; masked display only where no real value', () => {
+  assert.deepEqual(mergePiiBlob(null, { name: 'Ali Test' }, { phone: '(+60)1*****89', address: 'No ***' }),
+    { name: 'Ali Test', m_phone: '(+60)1*****89', m_address: 'No ***' });
+  // later sync masks the name: the real name stays, no m_name is added
+  assert.deepEqual(mergePiiBlob({ name: 'Ali Test', m_phone: 'old' }, null, { name: 'A***', phone: '(+60)1*****00' }),
+    { name: 'Ali Test', m_phone: '(+60)1*****00' });
+  // a real phone arriving later replaces the masked one
+  assert.deepEqual(mergePiiBlob({ m_phone: '(+60)1*****89' }, { phone: '0120000000' }, {}), { phone: '0120000000' });
+  // a real address_detail alone is enough to drop m_address
+  assert.deepEqual(mergePiiBlob(null, { address_detail: 'No 1' }, { address: 'No ***' }), { address_detail: 'No 1' });
+  assert.deepEqual(mergePiiBlob(null, null, {}), {});
+});
+
+test('piiView: pending / purged / active (values shown) / closed (real values hidden, masked still shown)', () => {
+  const base = { order_id: 'O1', pii_purged_at: null, return_open: false };
+  const blob = { name: 'Ali Test', m_phone: '(+60)1*****89', full_address: 'No 1 Jalan Ujian' };
+  assert.deepEqual(piiView({ ...base, status: 'ON_HOLD' }, blob), { order_id: 'O1', state: 'pending', revealed: false });
+  assert.deepEqual(piiView({ ...base, status: 'IN_TRANSIT', pii_purged_at: '2026-12-30T00:00:00Z' }, null),
+    { order_id: 'O1', state: 'purged', revealed: false });
+  const active = piiView({ ...base, status: 'AWAITING_SHIPMENT' }, blob);
+  assert.equal(active.state, 'ok');
+  assert.equal(active.revealed, true);
+  assert.deepEqual(active.fields, {
+    name: { value: 'Ali Test', masked: false, hidden: false },
+    phone: { value: '(+60)1*****89', masked: true, hidden: false },
+    address: { value: 'No 1 Jalan Ujian', masked: false, hidden: false },
+  });
+  const closed = piiView({ ...base, status: 'COMPLETED' }, blob);
+  assert.equal(closed.revealed, false);
+  assert.deepEqual(closed.fields!.name, { value: null, masked: false, hidden: true });
+  assert.deepEqual(closed.fields!.phone, { value: '(+60)1*****89', masked: true, hidden: false });
+  // an open return keeps a completed order revealable (after-sales)
+  assert.equal(piiView({ ...base, status: 'COMPLETED', return_open: true }, blob).revealed, true);
+  // nothing stored at all
+  assert.deepEqual(piiView({ ...base, status: 'IN_TRANSIT' }, null).fields!.address, { value: null, masked: false, hidden: false });
 });

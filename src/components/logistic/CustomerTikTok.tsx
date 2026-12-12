@@ -5,22 +5,23 @@ import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { AlertTriangle, CheckCircle2, Clock, Eye, EyeOff, Link2, Loader2, Search, ShieldCheck, ShieldHalf, Store, Unlink } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, EyeOff, Link2, Loader2, Search, ShieldCheck, ShieldHalf, Store, Unlink } from 'lucide-react';
 import { toast } from 'sonner';
 import Swal from 'sweetalert2';
 import { PageHeader, EmptyState, TableSkeleton, StatCard } from '@/components/common/SoftUI';
 import { fetchAllRows, formatRM, getMalaysiaDate } from '@/lib/utils';
 import DateApplyButton from '@/components/DateApplyButton';
+import { TablePagination } from '@/components/TablePagination';
 import UnappliedDateNote from '@/components/UnappliedDateNote';
 import { BUYER_STATUSES, buyerStatusOf, fulfillmentLabel, summarizeBuyerData, type BuyerStatus } from '@/lib/tiktokBuyerSummary';
 import { finishTiktokConnect, TIKTOK_PENDING_KEY } from '@/pages/TiktokCallback';
 
 // Logistic → Customer TikTok: the ONLY TikTok UI (owner 12/12). An order-fulfilment view, NOT a
 // customer database: no buyer history, no phone/address export, no copy-to-WhatsApp. Buyer
-// name/phone/address are never loaded with the list — "Lihat alamat" decrypts ONE active order
-// server-side (tiktok-pii-view), and after the purge only a notice remains.
+// name/phone/address are not columns of the list query: tiktok-pii-view decrypts them server-side
+// for the visible PAGE only (owner/logistic, active orders, each call logged). TikTok-masked strings
+// are shown as sent with "Disembunyikan oleh TikTok"; after the purge the cells say "Dipadam".
 
 const ORDER_COLS = 'order_id, shop_id, status, tts_create_time, tts_update_time, line_items, currency, total_amount, sub_total, recipient_state, recipient_city, shipping_provider, tracking_number, package_ids, fulfillment_type, shipping_type, pii_state, buyer_data_status, buyer_fields_masked, return_open, return_status, pii_purged_at';
 const SHOP_COLS = 'id, shop_id, shop_name, region, status, status_reason, access_expires_at, refresh_expires_at, connected_at';
@@ -39,7 +40,10 @@ const STATUS_TONE: Record<string, string> = {
   CANCELLED: 'bg-red-100 text-red-700',
 };
 
-type LineItem = { sku_id: string; seller_sku: string; product_name: string; sku_name: string; qty: number; unit_price: number | null };
+type LineItem = { sku_id: string; seller_sku: string; product_name: string; sku_name: string; qty: number; unit_price: number | null; original_price?: number | null };
+type FieldView = { value: string | null; masked: boolean; hidden: boolean };
+type PiiView = { order_id: string; state: 'pending' | 'purged' | 'ok'; fields?: { name: FieldView; phone: FieldView; address: FieldView } };
+const PAGE_SIZE = 50;
 type Shop = { id: string; shop_id: string; shop_name: string | null; region: string | null; status: string; status_reason: string | null; access_expires_at: string | null };
 type Order = {
   order_id: string; shop_id: string; status: string; tts_create_time: string | null; line_items: LineItem[];
@@ -54,6 +58,28 @@ const fmtDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-
 
 async function invokeError(error: any): Promise<string> {
   try { return (await error?.context?.json())?.error || error?.message || 'error'; } catch { return error?.message || 'error'; }
+}
+
+/** One buyer field in the list: real value (active orders, decrypted server-side), TikTok's masked
+ *  string with a note, "Menunggu" while UNPAID/ON_HOLD, "Dipadam" after the purge. Not selectable. */
+function BuyerCell({ o, v, f, loading }: { o: Order; v?: PiiView; f: 'name' | 'phone' | 'address'; loading: boolean }) {
+  const grey = (t: string, title?: string) => <span className="text-muted-foreground" title={title}>{t}</span>;
+  if (o.pii_purged_at || o.pii_state === 'purged' || v?.state === 'purged') return grey('Dipadam', 'Data pembeli dipadam selepas tempoh return (polisi TikTok)');
+  if (v?.state === 'pending' || (!v && buyerStatusOf(o.buyer_data_status) === 'pending')) return grey('Menunggu', 'TikTok belum hantar data pembeli (belum bayar / on hold)');
+  if (!v) return loading ? grey('…') : grey('—');
+  const fv = v.fields?.[f];
+  if (fv?.value && !fv.masked) return <span className="select-none whitespace-pre-wrap break-words">{fv.value}</span>;
+  if (fv?.value && fv.masked) {
+    return (
+      <span className="select-none break-words">
+        {fv.value}
+        <span className="block text-[10px] text-muted-foreground">Disembunyikan oleh TikTok</span>
+      </span>
+    );
+  }
+  if (fv?.hidden) return grey('Order selesai', 'Data pembeli hanya dipaparkan untuk order aktif');
+  if (o.buyer_fields_masked?.[f]) return grey('Disembunyikan oleh TikTok');
+  return grey('—');
 }
 
 export default function CustomerTikTok() {
@@ -71,7 +97,7 @@ export default function CustomerTikTok() {
   const [shopFilter, setShopFilter] = useState('all');
   const [buyerChip, setBuyerChip] = useState<'all' | BuyerStatus>('all');
   const [busy, setBusy] = useState<string | null>(null);
-  const [reveal, setReveal] = useState<{ order: Order; pii?: Record<string, string>; error?: string } | null>(null);
+  const [page, setPage] = useState(1);
 
   // finish a connect that started before login (code saved by the callback page)
   useEffect(() => {
@@ -121,6 +147,25 @@ export default function CustomerTikTok() {
         || (o.line_items || []).some((li) => `${li.seller_sku} ${li.product_name}`.toLowerCase().includes(s));
     });
   }, [ordersQ.data, search, view, buyerChip]);
+  useEffect(() => { setPage(1); }, [search, view, buyerChip, startDate, endDate, shopFilter]);
+  const pageOrders = useMemo(() => orders.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [orders, page]);
+
+  // buyer name / phone / address for the visible page only (decrypted server-side, logged there)
+  const pageIds = pageOrders.map((o) => o.order_id);
+  const piiQ = useQuery({
+    queryKey: ['tiktok-pii', pageIds],
+    enabled: pageIds.length > 0,
+    staleTime: 5 * 60e3,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.functions.invoke('tiktok-pii-view', { body: { order_ids: pageIds } });
+      if (error) throw new Error(await invokeError(error));
+      const map: Record<string, PiiView> = {};
+      for (const v of ((data as any)?.views || []) as PiiView[]) map[v.order_id] = v;
+      return map;
+    },
+  });
+
   const breakdown = [
     ...Object.entries(summary.byShipping).map(([k, v]) => ({ key: `s-${k}`, label: `Shipping ${k}`, ...v })),
     ...Object.entries(summary.byFulfillment).map(([k, v]) => ({ key: `f-${k}`, label: `Fulfillment ${k}`, ...v })),
@@ -147,17 +192,6 @@ export default function CustomerTikTok() {
     if (error) { toast.error(await invokeError(error)); return; }
     toast.success('TikTok Shop diputuskan');
     qc.invalidateQueries({ queryKey: ['tiktok-shops'] });
-  };
-
-  const openReveal = async (order: Order) => {
-    setReveal({ order });
-    const { data, error } = await supabase.functions.invoke('tiktok-pii-view', { body: { order_id: order.order_id } });
-    if (error) {
-      const code = await invokeError(error);
-      setReveal({ order, error: code === 'purged' ? 'purged' : code === 'not_active' ? 'not_active' : code });
-      return;
-    }
-    setReveal({ order, pii: (data as any)?.pii || {} });
   };
 
   const shops = shopsQ.data || [];
@@ -311,21 +345,27 @@ export default function CustomerTikTok() {
             {ordersQ.isLoading ? <TableSkeleton rows={5} cols={7} /> : orders.length === 0 ? (
               <EmptyState icon={Store} title="Tiada order" description={view === 'active' ? 'Order TikTok baru akan muncul di sini secara automatik.' : 'Tiada order untuk tapisan ini.'} />
             ) : (
+              <>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[860px] text-sm">
+                <table className="w-full min-w-[1180px] text-sm">
                   <thead>
                     <tr className="border-b text-left text-xs uppercase text-muted-foreground">
                       <th className="py-2 pr-3">Order</th>
                       <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3">Item (SKU × qty)</th>
+                      <th className="py-2 pr-3">Nama</th>
+                      <th className="py-2 pr-3">No. Telefon</th>
+                      <th className="py-2 pr-3 min-w-[200px]">Alamat</th>
+                      <th className="py-2 pr-3">Produk (SKU × qty)</th>
+                      <th className="py-2 pr-3 text-right">Harga jual (seunit)</th>
                       <th className="py-2 pr-3 text-right">Jumlah</th>
                       <th className="py-2 pr-3">Kurier / Tracking</th>
-                      <th className="py-2 pr-3">Lokasi</th>
-                      <th className="py-2">Tindakan</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {orders.map((o) => (
+                    {pageOrders.map((o) => {
+                      const v = piiQ.data?.[o.order_id];
+                      const items = o.line_items || [];
+                      return (
                       <tr key={o.order_id} className="border-b align-top last:border-0">
                         <td className="py-2 pr-3">
                           <div className="font-mono text-xs">{o.order_id}</div>
@@ -339,11 +379,31 @@ export default function CustomerTikTok() {
                           </div>
                           <div className="mt-1 text-[11px] text-muted-foreground">{o.shipping_type || '—'} · {fulfillmentLabel(o.fulfillment_type)}</div>
                         </td>
+                        <td className="py-2 pr-3 text-xs"><BuyerCell o={o} v={v} f="name" loading={piiQ.isLoading} /></td>
+                        <td className="py-2 pr-3 text-xs whitespace-nowrap"><BuyerCell o={o} v={v} f="phone" loading={piiQ.isLoading} /></td>
+                        <td className="py-2 pr-3 text-xs">
+                          <BuyerCell o={o} v={v} f="address" loading={piiQ.isLoading} />
+                          {(o.recipient_city || o.recipient_state) && (
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">{[o.recipient_city, o.recipient_state].filter(Boolean).join(', ')}</div>
+                          )}
+                        </td>
                         <td className="py-2 pr-3">
-                          {(o.line_items || []).map((li, i) => (
-                            <div key={i} className="text-xs">
-                              <span className="font-mono font-semibold">{li.seller_sku || li.sku_id}</span> × <b>{li.qty}</b>
-                              <span className="text-muted-foreground"> — {li.product_name}{li.sku_name ? ` (${li.sku_name})` : ''}</span>
+                          {items.map((li, i) => (
+                            <div key={i} className="h-10 text-xs">
+                              <div><span className="font-mono font-semibold">{li.seller_sku || li.sku_id}</span> × <b>{li.qty}</b></div>
+                              <div className="max-w-[240px] truncate text-muted-foreground" title={`${li.product_name}${li.sku_name ? ` (${li.sku_name})` : ''}`}>
+                                {li.product_name}{li.sku_name ? ` (${li.sku_name})` : ''}
+                              </div>
+                            </div>
+                          ))}
+                        </td>
+                        <td className="py-2 pr-3 text-right">
+                          {items.map((li, i) => (
+                            <div key={i} className="h-10 text-xs">
+                              <div>{li.unit_price != null ? formatRM(Number(li.unit_price)) : '—'}</div>
+                              {li.original_price != null && li.unit_price != null && Number(li.original_price) !== Number(li.unit_price) && (
+                                <div className="text-[11px] text-muted-foreground line-through">{formatRM(Number(li.original_price))}</div>
+                              )}
                             </div>
                           ))}
                         </td>
@@ -354,52 +414,20 @@ export default function CustomerTikTok() {
                           <div>{o.shipping_provider || '—'}</div>
                           <div className="font-mono">{o.tracking_number || ''}</div>
                         </td>
-                        <td className="py-2 pr-3 text-xs">{[o.recipient_city, o.recipient_state].filter(Boolean).join(', ') || '—'}</td>
-                        <td className="py-2">
-                          <div className="flex flex-wrap gap-1">
-                            {o.pii_purged_at || o.pii_state === 'purged' ? (
-                              <span className="text-xs text-muted-foreground">Data pembeli telah dipadam (polisi TikTok)</span>
-                            ) : o.pii_state === 'masked' || (o.pii_state !== 'stored' && buyerStatusOf(o.buyer_data_status) === 'masked') ? (
-                              <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Disembunyikan oleh TikTok (TikTok Shipping)</span>
-                            ) : o.pii_state === 'stored' && ACTIVE.includes(o.status) ? (
-                              <Button size="sm" variant="outline" onClick={() => openReveal(o)}><Eye className="mr-1 h-3.5 w-3.5" />Lihat alamat</Button>
-                            ) : ACTIVE.includes(o.status) && o.pii_state === 'none' ? (
-                              <span className="text-xs text-muted-foreground">Alamat belum tersedia</span>
-                            ) : null}
-                          </div>
-                        </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              {piiQ.isError && <p className="text-xs text-red-600">Data pembeli tak dapat dimuatkan: {(piiQ.error as Error)?.message}</p>}
+              <TablePagination page={page} pageSize={PAGE_SIZE} total={orders.length} onPageChange={setPage} />
+              </>
             )}
           </CardContent>
         </Card>
       )}
 
-      <Dialog open={!!reveal} onOpenChange={(o) => !o && setReveal(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Alamat penghantaran — {reveal?.order.order_id}</DialogTitle></DialogHeader>
-          {!reveal?.pii && !reveal?.error && <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin" /></div>}
-          {reveal?.error && (
-            <p className="text-sm text-muted-foreground">
-              {reveal.error === 'purged' ? 'Data pembeli telah dipadam (polisi TikTok).'
-                : reveal.error === 'not_active' ? 'Order ini tidak aktif lagi — alamat tidak boleh dilihat.'
-                : `Tak dapat buka: ${reveal.error}`}
-            </p>
-          )}
-          {reveal?.pii && (
-            <div className="space-y-2 text-sm select-none">
-              <div><span className="text-muted-foreground">Nama: </span>{reveal.pii.name || '—'}</div>
-              <div><span className="text-muted-foreground">Telefon: </span>{reveal.pii.phone || '—'}</div>
-              <div><span className="text-muted-foreground">Alamat: </span>{reveal.pii.full_address || reveal.pii.address_detail || '—'}</div>
-              {reveal.pii.postal_code && <div><span className="text-muted-foreground">Poskod: </span>{reveal.pii.postal_code}</div>}
-              <p className="pt-2 text-xs text-amber-700">Untuk penghantaran order ini sahaja. Jangan salin ke WhatsApp atau senarai pelanggan.</p>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
