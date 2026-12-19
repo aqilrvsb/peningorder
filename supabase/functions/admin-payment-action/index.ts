@@ -13,6 +13,7 @@
  */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { expiryAfterPayment, upgradeMessage } from "../_shared/plan-upgrade.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -190,9 +191,9 @@ serve(async (req) => {
 
       // Extend plan: from the later of now / current expiry, add plan days.
       const days = Number(payment.metadata?.days) || 30;
-      const cur = prof?.plan_expires_at ? new Date(prof.plan_expires_at) : null;
-      const base = cur && cur.getTime() > Date.now() ? cur : new Date();
-      const newExpiry = new Date(base.getTime() + days * 86400000);
+      // An upgrade (paid the price difference) keeps the expiry.
+      const isUpgrade = payment.metadata?.upgrade === true;
+      const newExpiry = expiryAfterPayment({ current: prof?.plan_expires_at ?? null, days, upgrade: isUpgrade, now: new Date() });
       await admin.from("profiles").update({
         plan: payment.plan,
         plan_expires_at: newExpiry.toISOString(),
@@ -204,11 +205,14 @@ serve(async (req) => {
       if (clientPhone) {
         const msg = tempPw
           ? buildLoginMessage({ name: clientName, email: clientEmail, password: tempPw, planLabel, expires: fmtMY(newExpiry.toISOString()) })
-          : buildRenewMessage({ name: clientName, planLabel, expires: fmtMY(newExpiry.toISOString()) });
+          : isUpgrade
+            ? upgradeMessage({ name: clientName, planLabel, plan: String(payment.plan || ""), expires: fmtMY(newExpiry.toISOString()), loginUrl: LOGIN_URL })
+            : buildRenewMessage({ name: clientName, planLabel, expires: fmtMY(newExpiry.toISOString()) });
         await sendWhatsApp(admin, clientPhone, msg);
       }
       await notifyAdmins(admin, buildAdminAlert({
-        statusText: "Diluluskan ✅", amount: payment.amount, name: clientName, email: clientEmail, whatsapp: clientPhone, planLabel,
+        statusText: "Diluluskan ✅", amount: payment.amount, name: clientName, email: clientEmail, whatsapp: clientPhone,
+        planLabel: isUpgrade ? `${planLabel} (naik taraf dari ${payment.metadata?.from_plan || "-"})` : planLabel,
       }));
       return json(200, { success: true, status: "paid", plan_expires_at: newExpiry.toISOString() });
     }

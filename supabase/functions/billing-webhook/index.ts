@@ -1,6 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { expiryAfterPayment, upgradeMessage } from "../_shared/plan-upgrade.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -174,9 +175,9 @@ serve(async (req) => {
         .select("email, full_name, whatsapp, whatsapp_number, plan_expires_at")
         .eq("id", payment.user_id)
         .maybeSingle();
-      const cur = prof?.plan_expires_at ? new Date(prof.plan_expires_at) : null;
-      const base = cur && cur.getTime() > Date.now() ? cur : new Date();
-      const newExpiry = new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
+      // An upgrade (paid the price difference) keeps the expiry; anything else adds the plan's days.
+      const isUpgrade = payment.metadata?.upgrade === true;
+      const newExpiry = expiryAfterPayment({ current: prof?.plan_expires_at ?? null, days, upgrade: isUpgrade, now: new Date() });
 
       await admin
         .from("profiles")
@@ -198,11 +199,13 @@ serve(async (req) => {
       if (phone) {
         const msg = tempPw
           ? `*Selamat datang ke PeningOrder!* 🎉\n\nSalam ${name || "pelanggan"},\n\nPembayaran anda berjaya — akaun anda sudah aktif.\n\n*Login info anda:*\nEmail    : ${email}\nPassword : ${tempPw}\n\nPlan     : ${label}\nSah hingga: ${expires}\n\nLogin di: ${LOGIN_URL}\n\nSila tukar password selepas login pertama (Profile → Tukar Password).\n\nSebarang masalah? Reply WhatsApp ini.`
+          : isUpgrade
+          ? upgradeMessage({ name, planLabel: label, plan, expires, loginUrl: LOGIN_URL })
           : `*PeningOrder — Langganan Diperbaharui* ✅\n\nSalam ${name || "pelanggan"},\n\nPembayaran anda berjaya. Plan anda sudah aktif semula.\n\nPlan     : ${label}\nSah hingga: ${expires}\n\nLogin di: ${LOGIN_URL}\n(Guna email & password sedia ada anda.)\n\nTerima kasih!`;
         await sendWhatsApp(admin, phone, msg);
       }
       await notifyAdmins(admin,
-        `💰 *PeningOrder — Langganan Berjaya (CHIP)* ✅\n\nSales   : RM${Number(payment.amount || 0).toFixed(2)}\nName    : ${name || "-"}\nEmail   : ${email || "-"}\nWhatsApp: ${phone || "-"}\nPlan    : ${label}\nTarikh  : ${fmtMY(new Date().toISOString())} MYT`,
+        `💰 *PeningOrder — Langganan Berjaya (CHIP)* ✅\n\nSales   : RM${Number(payment.amount || 0).toFixed(2)}\nName    : ${name || "-"}\nEmail   : ${email || "-"}\nWhatsApp: ${phone || "-"}\nPlan    : ${label}${isUpgrade ? ` (naik taraf dari ${payment.metadata?.from_plan || "-"})` : ""}\nTarikh  : ${fmtMY(new Date().toISOString())} MYT`,
       );
     }
 

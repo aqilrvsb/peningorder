@@ -1,6 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { upgradeQuote } from "../_shared/plan-upgrade.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -58,11 +59,13 @@ serve(async (req) => {
       .maybeSingle();
     if (!settingRow) return fail(`Plan config missing: plan_${plan}`, 500);
     const cfg = settingRow.value as { price: number; days: number; label: string; active?: boolean };
+    // { upgrade: true } = pay only the price difference to move to a dearer plan now, same expiry.
+    const isUpgrade = body?.upgrade === true;
 
     // Load profile for name / whatsapp (+ current plan for the BYOC renewal rule below)
     const { data: profile } = await admin
       .from("profiles")
-      .select("full_name, business_name, whatsapp, plan")
+      .select("full_name, business_name, whatsapp, plan, plan_expires_at")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -73,6 +76,27 @@ serve(async (req) => {
     if (cfg.active === false && !byocRenewal) return fail("plan_inactive");
     const fullName = profile?.full_name || user.email?.split("@")[0] || "User";
 
+    // Price + what the payment buys: the full plan (adds cfg.days), or an upgrade (difference only).
+    let amount = cfg.price;
+    let days = cfg.days;
+    let productName = `PeningOrder ${cfg.label} Plan — ${cfg.days} days`;
+    let extraMeta: Record<string, unknown> = {};
+    if (isUpgrade) {
+      const curPlan = String(profile?.plan || "");
+      const { data: curRow } = await admin.from("app_settings").select("value").eq("key", `plan_${curPlan}`).maybeSingle();
+      const curPrice = Number((curRow?.value as any)?.price) || 0;
+      const q = upgradeQuote({
+        currentPlan: curPlan, currentPrice: curPrice, expiresAt: profile?.plan_expires_at ?? null,
+        targetPlan: plan, targetPrice: Number(cfg.price), now: new Date(),
+      });
+      if (!q.ok) return fail(`upgrade_${q.reason}`);
+      amount = q.amount;
+      days = 0;
+      const until = new Date(q.expiresAt).toLocaleDateString("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", year: "numeric" });
+      productName = `PeningOrder naik taraf ke ${cfg.label} — hingga ${until}`;
+      extraMeta = { upgrade: true, from_plan: curPlan, from_price: curPrice, expires_at: q.expiresAt };
+    }
+
     // Create payment record in pending state
     const { data: payment, error: payErr } = await admin
       .from("payments")
@@ -80,10 +104,10 @@ serve(async (req) => {
         user_id: user.id,
         type: "subscription",
         plan,
-        amount: cfg.price,
+        amount,
         currency: "MYR",
         status: "pending",
-        metadata: { plan, days: cfg.days, label: cfg.label },
+        metadata: { plan, days, label: cfg.label, ...extraMeta },
       })
       .select()
       .single();
@@ -102,8 +126,8 @@ serve(async (req) => {
         currency: "MYR",
         products: [
           {
-            name: `PeningOrder ${cfg.label} Plan — ${cfg.days} days`,
-            price: Math.round(cfg.price * 100),
+            name: productName,
+            price: Math.round(amount * 100),
             quantity: 1,
           },
         ],
@@ -112,7 +136,8 @@ serve(async (req) => {
           user_id: user.id,
           payment_id: payment.id,
           plan,
-          days: cfg.days,
+          days,
+          upgrade: isUpgrade,
         },
       },
       success_redirect: `${appOrigin}/dashboard/billing?payment=success`,

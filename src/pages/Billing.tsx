@@ -64,6 +64,13 @@ const PLAN_THEME: Record<string, PlanTheme> = {
 // Short name for the buttons when the plan label is long ("Guna Akaun Kurier Sendiri").
 const BUTTON_NAME: Record<string, string> = { byoc: 'Kurier Sendiri' };
 // Same in every package.
+// Server replies for a refused upgrade (billing-subscribe upgradeQuote).
+const UPGRADE_ERRORS: Record<string, string> = {
+  upgrade_expired: 'Plan anda dah tamat — sila langgan penuh.',
+  upgrade_no_paid_plan: 'Naik taraf hanya untuk plan berbayar yang masih aktif.',
+  upgrade_same_plan: 'Ini plan semasa anda.',
+  upgrade_not_higher: 'Plan ini tidak lebih mahal dari plan semasa.',
+};
 const COMMON_FEATURES = [
   'Print waybill pukal',
   'Tracking auto + notifikasi WhatsApp',
@@ -130,14 +137,15 @@ const Billing: React.FC = () => {
     }
   };
 
-  const handleSubscribe = async (plan: string) => {
-    setSubscribing(plan);
+  // upgrade = pay only the price difference, switch plan now, same expiry (owner 19/12/2026).
+  const handleSubscribe = async (plan: string, upgrade = false) => {
+    setSubscribing(upgrade ? `${plan}:upgrade` : plan);
     try {
       const { data, error } = await supabase.functions.invoke('billing-subscribe', {
-        body: { plan },
+        body: { plan, upgrade },
       });
       if (error) throw new Error(error.message);
-      if (data?.error) throw new Error(data.error);
+      if (data?.error) throw new Error(UPGRADE_ERRORS[data.error] || data.error);
       if (data?.checkout_url) {
         window.location.href = data.checkout_url; // Chip hosted checkout
       } else {
@@ -209,6 +217,10 @@ const Billing: React.FC = () => {
               const isOwnPlan = profilePlan === key;
               const isFocused = focusPlan === key && !isCurrent;
               const buttonName = BUTTON_NAME[key] || cfg.label;
+              // Mid-term upgrade: same rule as upgradeQuote in supabase/functions/_shared/plan-upgrade.ts.
+              const curPrice = Number(plans[profilePlan]?.price) || 0;
+              const canUpgrade = !isExpired && profilePlan !== key && profilePlan !== 'trial' && curPrice > 0 && cfg.price > curPrice;
+              const upgradeAmount = Math.round((cfg.price - curPrice) * 100) / 100;
               return (
                 <div
                   key={key}
@@ -259,9 +271,28 @@ const Billing: React.FC = () => {
                       ))}
                     </ul>
 
+                    {canUpgrade && (
+                      <div className="mb-3">
+                        <Button
+                          className={`w-full ${t.button}`}
+                          disabled={!!subscribing}
+                          onClick={() => handleSubscribe(key, true)}
+                        >
+                          {subscribing === `${key}:upgrade` ? (
+                            <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Membuka pembayaran…</>
+                          ) : (
+                            `Naik taraf sekarang — RM${upgradeAmount}`
+                          )}
+                        </Button>
+                        <p className="mt-1.5 text-center text-xs text-muted-foreground">
+                          Bayar beza harga sahaja. Tukar ke {buttonName} hari ini, tamat kekal
+                          {expiresAt && <> {new Date(expiresAt).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}</>}.
+                        </p>
+                      </div>
+                    )}
                     <Button
-                      className={`w-full ${!isCurrent ? t.button : ''}`}
-                      variant={isCurrent ? 'outline' : 'default'}
+                      className={`w-full ${!isCurrent && !canUpgrade ? t.button : ''}`}
+                      variant={isCurrent || canUpgrade ? 'outline' : 'default'}
                       disabled={!!subscribing || isCurrent}
                       onClick={() => handleSubscribe(key)}
                     >
@@ -271,6 +302,8 @@ const Billing: React.FC = () => {
                         'Plan Semasa'
                       ) : isOwnPlan ? (
                         `Sambung ${buttonName}`
+                      ) : canUpgrade ? (
+                        `Langgan penuh RM${cfg.price} (+${cfg.days} hari)`
                       ) : (
                         `Pilih ${buttonName}`
                       )}
