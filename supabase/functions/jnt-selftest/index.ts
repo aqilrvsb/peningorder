@@ -9,6 +9,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { JNT_BASE, jntPasswordVariants, jntPost, jntTraceBody } from "../_shared/jnt.ts";
+import { JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyForm, jntLegacyKeyCheck } from "../_shared/jnt-legacy.ts";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -75,5 +76,55 @@ serve(async (req) => {
     return json(200, { mode: "client", shape, variants, wrong_key: wrongKey });
   }
 
-  return json(400, { error: "mode must be demo or client" });
+  // { mode: "legacy-client", owner_user_id } → the blibli API (Olive's). Tries the tenant's saved
+  // values in every Username / API Key / Signing Key arrangement with cancelOrder of an orderid that
+  // doesn't exist (nothing is booked or cancelled). Returns arrangement labels + J&T reasons only.
+  if (body?.mode === "legacy-client") {
+    const owner = String(body?.owner_user_id || "");
+    if (!owner) return json(400, { error: "owner_user_id required" });
+    const { data: cfg } = await admin.from("own_courier_config")
+      .select("api_account, private_key, customer_code, password")
+      .eq("owner_user_id", owner).eq("courier", "jnt").maybeSingle();
+    if (!cfg) return json(404, { error: "no_jnt_config" });
+    const vals: Record<string, string> = {
+      api_account: String(cfg.api_account || "").trim(),
+      private_key: String(cfg.private_key || "").trim(),
+      password: String(cfg.password || "").trim(),
+    };
+    const { data: partnerRow } = await admin.from("platform_secrets").select("value").eq("key", "jnt_partner").maybeSingle();
+    const partner = (partnerRow?.value || {}) as { api_key?: string; signing_key?: string };
+    const check = async (username: string, apiKey: string, signingKey: string) => {
+      const c = { username, apiKey, signingKey, cuscode: "" };
+      const { body: form } = jntLegacyForm(jntLegacyCancelDetail(c, `CHK-${crypto.randomUUID().slice(0, 8)}`, "selftest"), signingKey);
+      try {
+        const res = await fetch(JNT_LEGACY_URL.cancel, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form });
+        const text = await res.text();
+        let parsed: any = null;
+        try { parsed = JSON.parse(text); } catch (_) { /* reported below */ }
+        const k = jntLegacyKeyCheck(parsed);
+        return { http: res.status, accepted: k.accepted, reason: k.reason.slice(0, 160), raw_shape: parsed ? Object.keys(parsed).join(",") : text.slice(0, 60) };
+      } catch (e: any) {
+        return { http: 0, accepted: false, reason: `fetch_failed: ${String(e?.message || e).slice(0, 120)}`, raw_shape: "" };
+      }
+    };
+    const names = Object.keys(vals).filter((k) => vals[k]);
+    const results: Record<string, unknown>[] = [];
+    results.push({ arrangement: "baseline_fake_keys", ...(await check("xfakeuser", "xfakeapi", "xfakesign")) });
+    for (const u of names) for (const a of names) for (const s of names) {
+      if (u === a || u === s || a === s) continue;
+      results.push({ arrangement: `username=${u} api_key=${a} signing=${s}`, ...(await check(vals[u], vals[a], vals[s])) });
+    }
+    if (partner.api_key && partner.signing_key) {
+      for (const u of names) results.push({ arrangement: `username=${u} + partner keys`, ...(await check(vals[u], partner.api_key, partner.signing_key)) });
+    }
+    return json(200, {
+      mode: "legacy-client",
+      shape: Object.fromEntries(Object.entries(vals).map(([k, v]) => [`${k}_len`, v.length])),
+      customer_code_len: String(cfg.customer_code || "").trim().length,
+      partner_key_saved: !!(partner.api_key && partner.signing_key),
+      results,
+    });
+  }
+
+  return json(400, { error: "mode must be demo, client or legacy-client" });
 });

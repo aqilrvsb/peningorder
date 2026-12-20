@@ -15,9 +15,11 @@ import { OWN_COURIERS, type OwnCourier } from '@/hooks/useCourierProvider';
 // supabase/functions/_shared/own-couriers.ts). Others can be filled in but not switched on yet.
 const READY: Record<OwnCourier, boolean> = { ninjavan: true, poslaju: true, jnt: false };
 
-type Field = { key: keyof Row; label: string; secret?: boolean; placeholder?: string };
+type Field = { key: keyof Row; label: string; secret?: boolean; placeholder?: string; optional?: boolean };
 const META: Record<OwnCourier, {
   name: string; tone: Tone; fields: Field[]; sandboxLabel: string; soon?: string; webhookHelp: string; credHelp: string;
+  /** No sandbox and no status webhook (J&T's blibli API): hide Environment + Webhook URL. */
+  productionOnly?: boolean;
 }> = {
   ninjavan: {
     name: 'Ninja Van', tone: 'red',
@@ -43,16 +45,19 @@ const META: Record<OwnCourier, {
   },
   jnt: {
     name: 'J&T Express', tone: 'orange',
+    // Column mapping (see supabase/functions/_shared/jnt-legacy.ts): api_account = Username,
+    // customer_code = cuscode, password = API Key, private_key = Signing Key.
     fields: [
-      { key: 'api_account', label: 'API Account' },
-      { key: 'private_key', label: 'Private Key', secret: true },
-      { key: 'customer_code', label: 'Customer Code', placeholder: 'cth: JTMY030079' },
-      { key: 'password', label: 'Password', secret: true },
+      { key: 'api_account', label: 'Username', placeholder: 'Username API dari J&T' },
+      { key: 'customer_code', label: 'Customer Code (Cuscode)', placeholder: 'cth: JTMYxxxxxx' },
+      { key: 'password', label: 'API Key (pilihan)', secret: true, optional: true, placeholder: 'Kosongkan — guna kunci PeningOrder' },
+      { key: 'private_key', label: 'Signing Key (pilihan)', secret: true, optional: true, placeholder: 'Kosongkan — guna kunci PeningOrder' },
     ],
-    sandboxLabel: 'Sandbox (test)',
-    soon: 'Akan datang — menunggu akses J&T Open Platform. Boleh isi maklumat dahulu.',
-    credHelp: 'Minta dari IT J&T: API Account, Private Key, Customer Code & Password untuk J&T Open Platform Malaysia.',
-    webhookHelp: 'Daftar URL ini di J&T Open Platform (callback status).',
+    sandboxLabel: 'Production sahaja',
+    productionOnly: true,
+    soon: 'Akan datang — sedang diuji dengan J&T. Boleh isi Username & Customer Code dahulu, kemudian tekan Test Connection.',
+    credHelp: 'Minta dari sales / cawangan J&T anda: Username API dan Customer Code (cuscode). API Key & Signing Key tak perlu diisi — PeningOrder guna kunci J&T sendiri. Isi hanya jika J&T beri kunci khas untuk akaun anda.',
+    webhookHelp: 'J&T tiada webhook — status parcel dikemas kini melalui tracking J&T.',
   },
 };
 
@@ -120,7 +125,7 @@ export default function OwnCourierSettings() {
 
   const save = async (c: OwnCourier) => {
     const r = rows[c];
-    const missing = META[c].fields.filter((f) => !String(r[f.key] || '').trim()).map((f) => f.label);
+    const missing = META[c].fields.filter((f) => !f.optional && !String(r[f.key] || '').trim()).map((f) => f.label);
     if (r.enabled && missing.length) {
       toast({ title: 'Maklumat belum lengkap', description: `Sila isi: ${missing.join(', ')}`, variant: 'destructive' });
       return;
@@ -132,7 +137,7 @@ export default function OwnCourierSettings() {
         owner_user_id: user.id,
         courier: c,
         enabled: READY[c] ? r.enabled : false,
-        environment: r.environment,
+        environment: META[c].productionOnly ? 'production' : r.environment,
         updated_at: new Date().toISOString(),
       };
       for (const f of META[c].fields) payload[f.key] = String(r[f.key] || '').trim() || null;
@@ -218,23 +223,26 @@ export default function OwnCourierSettings() {
                   />
                 </div>
               ))}
-              <div>
-                <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Environment</label>
-                <Select value={r.environment} onValueChange={(v) => setField(c, 'environment', v)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="production">Production (live)</SelectItem>
-                    <SelectItem value="sandbox">{m.sandboxLabel}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+              {!m.productionOnly && (
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Environment</label>
+                  <Select value={r.environment} onValueChange={(v) => setField(c, 'environment', v)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="production">Production (live)</SelectItem>
+                      <SelectItem value="sandbox">{m.sandboxLabel}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
             </div>
 
             {r.last_test_message && (
               <p className={`mt-3 text-xs ${r.last_test_ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600'}`}>{r.last_test_message}</p>
             )}
 
-            {saved && hook && (
+            {m.productionOnly && <p className="mt-3 text-xs text-muted-foreground">{m.webhookHelp}</p>}
+            {saved && hook && !m.productionOnly && (
               <div className="mt-3">
                 <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"><Webhook className="h-3.5 w-3.5" /> Webhook URL</p>
                 <p className="mt-1 text-xs text-muted-foreground">{m.webhookHelp}</p>

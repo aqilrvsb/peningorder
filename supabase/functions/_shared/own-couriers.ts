@@ -4,10 +4,15 @@
 // points), own-courier-test and courier-webhook. Built from the couriers' official docs:
 //   Ninja Van  https://api-docs.ninjavan.co (OpenAPI)  — sandbox is ONLY api-sandbox.ninjavan.co/sg
 //   Pos Laju   https://api-doc.pos.com.my (Postman)    — staging api-dev.pos.com.my
+//   J&T        "blibli" API Olive Jardin books with (see jnt-legacy.ts) — production only
 // Credentials live in public.own_courier_config (owner-only RLS); OAuth tokens are cached in
 // public.own_courier_tokens (service role only). Callers pass a service-role Supabase client.
 
 import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
+import {
+  JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyForm, jntLegacyKeyCheck, jntLegacyLabelForm, jntLegacyOrderDetail,
+  jntLegacyOrderId, parseJntLegacyCancel, parseJntLegacyOrder, resolveJntLegacyCreds, type JntLegacyCreds,
+} from "./jnt-legacy.ts";
 
 export type OwnCourier = "ninjavan" | "poslaju" | "jnt";
 export const OWN_COURIERS: OwnCourier[] = ["ninjavan", "poslaju", "jnt"];
@@ -387,10 +392,81 @@ export async function poslajuCancel(service: any, cfg: OwnCourierConfig, trackin
   throw new CourierError(`Pos Laju cancel: ${msg} (hanya order sebelum pickup boleh dibatalkan).`, json);
 }
 
+// ---------------------------------------------------------------- J&T booking (blibli API, as Olive)
+// No sandbox and no webhook. The client saves Username + Customer Code; API Key + Signing Key are
+// PeningOrder's fixed J&T partner keys (platform_secrets 'jnt_partner' {api_key, signing_key})
+// unless the client saved its own. Cancel needs the orderid sent at booking: each booking is
+// logged in ops_automation_log (job 'jnt-booking', service role only) and read back on cancel.
+const JNT_BOOKING_JOB = "jnt-booking";
+
+async function jntCreds(service: any, cfg: OwnCourierConfig): Promise<JntLegacyCreds> {
+  const { data } = await service.from("platform_secrets").select("value").eq("key", "jnt_partner").maybeSingle();
+  try {
+    return resolveJntLegacyCreds(cfg, data?.value || null);
+  } catch (e) {
+    throw new CourierError(String((e as Error).message || e));
+  }
+}
+
+async function jntPost(url: string, body: string): Promise<any> {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    throw new CourierError(`J&T: jawapan tidak sah (HTTP ${res.status}) ${text.slice(0, 80)}`);
+  }
+}
+
+export async function jntWaybillPdf(service: any, cfg: OwnCourierConfig, awb: string): Promise<Uint8Array> {
+  const c = await jntCreds(service, cfg);
+  const res = await fetch(JNT_LEGACY_URL.label, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: jntLegacyLabelForm(c, awb),
+  });
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (res.ok && isPdf(bytes)) return bytes;
+  throw new CourierError(`J&T waybill belum tersedia: ${new TextDecoder().decode(bytes.slice(0, 80)) || `HTTP ${res.status}`}`);
+}
+
+export async function jntBook(service: any, cfg: OwnCourierConfig, s: OwnSender, o: OwnBookingInput): Promise<OwnBookingResult> {
+  const c = await jntCreds(service, cfg);
+  const orderid = jntLegacyOrderId(o.idSale);
+  const { body } = jntLegacyForm(jntLegacyOrderDetail(c, s, o, orderid), c.signingKey);
+  const json = await jntPost(JNT_LEGACY_URL.order, body);
+  const r = parseJntLegacyOrder(json);
+  if (!r.ok) throw new CourierError(`J&T: ${r.reason}`, json);
+  const { error: logErr } = await service.from("ops_automation_log").insert({
+    job: JNT_BOOKING_JOB, dry: false,
+    summary: { owner: cfg.owner_user_id, awb: r.awb, orderid, id_sale: o.idSale },
+  });
+  if (logErr) console.error("jnt-booking log failed (cancel will need J&T portal):", logErr.message);
+
+  let waybillUrl: string | null = null;
+  try {
+    waybillUrl = await storeWaybillPdf(service, cfg.owner_user_id, "jnt", r.awb, await jntWaybillPdf(service, cfg, r.awb));
+  } catch (_) { /* backfilled on print */ }
+  return { trackingNumber: r.awb, orderRef: ownRef("jnt", r.awb), waybillUrl };
+}
+
+export async function jntCancel(service: any, cfg: OwnCourierConfig, tracking: string): Promise<void> {
+  const { data: rows } = await service.from("ops_automation_log").select("summary")
+    .eq("job", JNT_BOOKING_JOB).eq("summary->>owner", cfg.owner_user_id).eq("summary->>awb", tracking)
+    .order("created_at", { ascending: false }).limit(1);
+  const orderid = String(rows?.[0]?.summary?.orderid || "");
+  if (!orderid) throw new CourierError(`J&T ${tracking}: rekod tempahan tiada — batalkan di portal J&T.`);
+  const c = await jntCreds(service, cfg);
+  const { body } = jntLegacyForm(jntLegacyCancelDetail(c, orderid, "Dibatalkan di PeningOrder"), c.signingKey);
+  const json = await jntPost(JNT_LEGACY_URL.cancel, body);
+  const r = parseJntLegacyCancel(json);
+  if (r.ok) return;
+  throw new CourierError(`J&T cancel: ${r.reason} (hanya order sebelum pickup boleh dibatalkan).`, json);
+}
+
 // ---------------------------------------------------------------- Dispatch (by courier)
 export async function ownBook(service: any, cfg: OwnCourierConfig, s: OwnSender, o: OwnBookingInput): Promise<OwnBookingResult> {
   if (cfg.courier === "ninjavan") return ninjavanBook(service, cfg, s, o);
   if (cfg.courier === "poslaju") return poslajuBook(service, cfg, s, o);
+  if (cfg.courier === "jnt") return jntBook(service, cfg, s, o);
   throw new CourierError(`Kurier ${cfg.courier} belum disokong untuk tempahan.`);
 }
 
@@ -422,6 +498,7 @@ export async function ownBookTwoBoxes(service: any, cfg: OwnCourierConfig, s: Ow
 export async function ownCancel(service: any, cfg: OwnCourierConfig, tracking: string): Promise<void> {
   if (cfg.courier === "ninjavan") return ninjavanCancel(service, cfg, tracking);
   if (cfg.courier === "poslaju") return poslajuCancel(service, cfg, tracking);
+  if (cfg.courier === "jnt") return jntCancel(service, cfg, tracking);
   throw new CourierError(`Batal ${cfg.courier} belum disokong.`);
 }
 /**
@@ -437,6 +514,9 @@ export async function ownWaybillUrl(service: any, cfg: OwnCourierConfig, trackin
   }
   if (cfg.courier === "ninjavan") {
     return storeWaybillPdf(service, cfg.owner_user_id, "ninjavan", tracking, await ninjavanWaybillPdf(service, cfg, tracking));
+  }
+  if (cfg.courier === "jnt") {
+    return storeWaybillPdf(service, cfg.owner_user_id, "jnt", tracking, await jntWaybillPdf(service, cfg, tracking));
   }
   // Pos Laju only hands out the label at booking; there is no label endpoint to re-fetch.
   throw new CourierError(`Waybill ${cfg.courier} tidak dapat dimuat semula.`);
@@ -519,5 +599,13 @@ export async function testConnection(service: any, cfg: OwnCourierConfig): Promi
     await poslajuToken(service, cfg, true);
     return `Berjaya login Pos Laju (${cfg.environment === "sandbox" ? "Staging" : "Production"}).`;
   }
-  throw new CourierError("J&T belum disokong — menunggu akses J&T Open Platform.");
+  if (cfg.courier === "jnt") {
+    // J&T has no login call: cancel an orderid that doesn't exist. Nothing is booked or cancelled.
+    const c = await jntCreds(service, cfg);
+    const { body } = jntLegacyForm(jntLegacyCancelDetail(c, `CHK-${shortId()}`, "Test Connection"), c.signingKey);
+    const check = jntLegacyKeyCheck(await jntPost(JNT_LEGACY_URL.cancel, body));
+    if (!check.accepted) throw new CourierError(`J&T: ${check.reason}`);
+    return "Kunci J&T diterima (ujian tanpa tempahan). Customer Code disemak pada tempahan pertama.";
+  }
+  throw new CourierError(`Kurier ${cfg.courier} belum disokong.`);
 }
