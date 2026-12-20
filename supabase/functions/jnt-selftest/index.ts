@@ -97,6 +97,8 @@ serve(async (req) => {
     const { data: partnerRow } = await admin.from("platform_secrets").select("value").eq("key", "jnt_partner").maybeSingle();
     const signingKey = String((partnerRow?.value as any)?.signing_key || "");
     if (!signingKey) return json(400, { error: "jnt_partner.signing_key missing" });
+    // owner decision 20/12: one fixed PeningOrder API Key for every client
+    const partnerApiKey = String((partnerRow?.value as any)?.api_key || "").trim();
     const check = async (username: string, apiKey: string, cuscode: string) => {
       const c = { username, apiKey, signingKey, cuscode };
       const orderid = `CHK-${crypto.randomUUID().slice(0, 8)}`;
@@ -118,7 +120,9 @@ serve(async (req) => {
     const results: Record<string, unknown>[] = [];
     results.push({ arrangement: "baseline_fake_account", ...(await check("xfakeuser", "xfakeapi", "XFAKE00000")) });
     const extra = (Array.isArray(body?.extra_usernames) ? body.extra_usernames : []).map(String);
-    for (const u of [...names, ...extra.map((_: string, i: number) => `extra_${i}`)]) for (const a of names) {
+    const keyNames = partnerApiKey ? [...names, "partner_api_key"] : names;
+    if (partnerApiKey) vals.partner_api_key = partnerApiKey;
+    for (const u of [...names, ...extra.map((_: string, i: number) => `extra_${i}`)]) for (const a of keyNames) {
       const uv = u.startsWith("extra_") ? extra[Number(u.slice(6))] : vals[u];
       if (u === a || uv === vals[a]) continue;
       results.push({ arrangement: `username=${u} api_key=${a} cuscode=customer_code`, ...(await check(uv, vals[a], vals.customer_code)) });
