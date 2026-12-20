@@ -28,10 +28,18 @@
 // Auth: header x-cron-secret = platform_secrets.cron_secret. ?dry=1 computes without writing.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { BATCH, classify, gapMs, isDue, isLimited, lastEvAt, nextCooldown, returnWatch, successPatch, type Ev } from "./logic.ts";
+import {
+  BATCH, classify, gapMs, isDue, isLimited, lastEvAt, mergeDue, nextCooldown, ownJntEvent, returnWatch, successPatch,
+  type Ev, type OwnJntEvent,
+} from "./logic.ts";
 
 // Who gets synced: owner + bundle name pattern (skip_courier bundles only).
 const TARGETS = [{ owner: "95f2d1be-6608-4456-a721-9c0b6807bc63", bundleLike: "%ajwa%" }];
+
+// BYOC J&T (owner 20/12): parcels a client booked with its OWN J&T account (pd_order_id 'own:jnt:…',
+// parceldaily-order). Read here on the same budget and lease, then posted to courier-webhook (?c=jnt) as a
+// status group, so they are applied exactly like Ninja Van / Pos Laju BYOC (logic.ts ownJntEvent).
+const OWN_RE = /^[A-Z0-9]{10,20}$/i;
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const JT_RE = /^\d{12}$/;
@@ -68,6 +76,32 @@ async function fetchEvents(awb: string): Promise<Ev[]> {
     .sort((a: Ev, b: Ev) => b.ts - a.ts); // newest first
 }
 
+// A failed read fetches the page again once (fresh signed payload); a refusal stops at once.
+async function readEvents(trk: string): Promise<{ ev: Ev[] | null; why: string }> {
+  let ev: Ev[] | null = null, why = "";
+  for (let attempt = 0; attempt < 2 && !ev; attempt++) {
+    if (attempt) await sleep(2000);
+    try { ev = await fetchEvents(trk); } catch (e) { why = String((e as any)?.message || e); if (isLimited(why)) break; }
+  }
+  return { ev, why };
+}
+
+// BYOC J&T: hand one parcel's status to courier-webhook (the Ninja Van / Pos Laju BYOC path).
+async function postOwnEvent(token: string | undefined, cronSecret: string, tracking: string, e: OwnJntEvent): Promise<{ ok: boolean; action: string }> {
+  if (!token) return { ok: false, action: "no_webhook_token" };
+  try {
+    const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/courier-webhook?c=jnt&t=${token}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-cron-secret": cronSecret },
+      body: JSON.stringify({ tracking, group: e.group, detail: e.detail }), signal: AbortSignal.timeout(20000),
+    });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok || j?.error) return { ok: false, action: String(j?.error || `HTTP ${res.status}`).slice(0, 120) };
+    return { ok: true, action: String(j?.action || "ok") };
+  } catch (err) {
+    return { ok: false, action: `post_failed: ${String((err as any)?.message || err).slice(0, 80)}` };
+  }
+}
+
 serve(async (req) => {
   const startedAt = Date.now();
   const url = new URL(req.url);
@@ -80,7 +114,7 @@ serve(async (req) => {
   if (!expected || provided !== expected) return json(401, { error: "unauthorized" });
 
   const out: any[] = [];
-  const counts = { checked: 0, success: 0, return: 0, seos_updated: 0, unchanged: 0, skipped: 0, flagged: 0, errors: 0 };
+  const counts = { checked: 0, success: 0, return: 0, seos_updated: 0, unchanged: 0, skipped: 0, flagged: 0, errors: 0, own_posted: 0 };
   let leased = false;
 
   try {
@@ -91,7 +125,8 @@ serve(async (req) => {
     if (state.cooldown_until && Date.now() < Date.parse(state.cooldown_until)) return json(200, { dry, cooldown_until: state.cooldown_until });
 
     // 2. Due parcels, oldest read first.
-    const due: { r: any; owner: string }[] = [];
+    type Item = { r: any; owner: string; own?: boolean; jnt_ok_at?: string | null };
+    const due: Item[] = [];
     for (const t of TARGETS) {
       const { data: bundles, error: bErr } = await admin.from("logistic_bundles").select("id")
         .eq("owner_user_id", t.owner).eq("skip_courier", true).ilike("name", t.bundleLike);
@@ -107,10 +142,28 @@ serve(async (req) => {
         .order("date_order", { ascending: true }).limit(1000);
       if (oErr) throw oErr;
       for (const r of rows || []) {
-        if (JT_RE.test(String(r.tracking_number || "").trim()) && isDue(r, Date.now())) due.push({ r, owner: t.owner });
+        if (JT_RE.test(String(r.tracking_number || "").trim()) && isDue(r, Date.now())) due.push({ r, owner: t.owner, jnt_ok_at: r.jnt_ok_at });
       }
     }
-    const queue = due.slice(0, BATCH);
+    // 2b. BYOC J&T: every client with a J&T row in Kurier Sendiri (switched off too — parcels already booked
+    //     still need their status). Pending / Shipped, and a Return until it is back at the sender.
+    const { data: jntCfgs, error: cErr } = await admin.from("own_courier_config").select("owner_user_id, webhook_token").eq("courier", "jnt");
+    if (cErr) throw cErr;
+    const tokens = new Map<string, string>((jntCfgs || []).map((c: any) => [c.owner_user_id, c.webhook_token]));
+    const ownDue: Item[] = [];
+    if (tokens.size) {
+      const { data: rows, error: wErr } = await admin.from("customer_purchases")
+        .select("id, id_sale, owner_user_id, delivery_status, tracking_number, tracking_number_2, seos, seos_2, jnt_ok_at, jnt_try_at")
+        .in("owner_user_id", [...tokens.keys()]).like("pd_order_id", "own:jnt:%")
+        .or("delivery_status.in.(Pending,Shipped),and(delivery_status.eq.Return,jnt_final.is.null)")
+        .not("tracking_number", "is", null).order("jnt_ok_at", { ascending: true, nullsFirst: true }).limit(1000);
+      if (wErr) throw wErr;
+      for (const r of rows || []) {
+        if (OWN_RE.test(String(r.tracking_number || "").trim()) && isDue(r, Date.now())) ownDue.push({ r, owner: r.owner_user_id, own: true, jnt_ok_at: r.jnt_ok_at });
+      }
+    }
+    const all = mergeDue(due, ownDue);
+    const queue = all.slice(0, BATCH);
     if (!queue.length) return json(200, { dry, due: 0 });
 
     // 3. Lease: one run at a time (the cron fires every minute).
@@ -120,7 +173,7 @@ serve(async (req) => {
         .update({ value: { ...state, lease_until: new Date(Date.now() + LEASE_MS).toISOString() } })
         .eq("key", STATE_KEY).or(`value->>lease_until.is.null,value->>lease_until.lt."${nowIso}"`).select("key");
       if (lErr) throw lErr;
-      if (!got?.length) return json(200, { dry, busy: true, due: due.length });
+      if (!got?.length) return json(200, { dry, busy: true, due: all.length });
       leased = true;
     }
 
@@ -129,15 +182,49 @@ serve(async (req) => {
     for (let k = 0; k < queue.length; k++) {
       if (Date.now() - startedAt > MAX_MS) break;
       if (k) await sleep(gapMs(Math.random()));
-      const { r, owner } = queue[k];
+      const { r, owner, own } = queue[k];
       const trk = String(r.tracking_number).trim();
+
+      if (own) {
+        // BYOC J&T: box 1 (+ box 2 of a "2 Tracking" order) → courier-webhook, like Ninja Van / Pos Laju.
+        // Only a changed status is posted; jnt_ok_at moves on only when every box was read and posted.
+        const byId = (q: any) => q.eq("id", r.id).eq("owner_user_id", owner);
+        if (!dry) await byId(admin.from("customer_purchases").update({ jnt_try_at: new Date().toISOString() }));
+        const trk2 = String(r.tracking_number_2 || "").trim();
+        const boxes = [{ trk, prev: r.seos }, ...(trk2 && trk2 !== trk && OWN_RE.test(trk2) ? [{ trk: trk2, prev: r.seos_2 }] : [])];
+        let allEv: Ev[] = [], jntFinal: string | null = null, failed = false;
+        for (let b = 0; b < boxes.length && !failed; b++) {
+          if (b) await sleep(gapMs(Math.random()));
+          const { ev, why } = await readEvents(boxes[b].trk);
+          if (!ev) {
+            failed = true;
+            if (isLimited(why)) { limited = true; out.push({ sale: r.id_sale, trk: boxes[b].trk, result: "limited", why }); }
+            else { counts.errors++; out.push({ sale: r.id_sale, trk: boxes[b].trk, result: "fetch_failed", why }); }
+            break;
+          }
+          counts.checked++;
+          allEv = allEv.concat(ev);
+          const e = ownJntEvent(ev);
+          if (b === 0 && e?.group === "Returned") jntFinal = e.final; // back at the sender: no more reads
+          if (!e) { counts.skipped++; continue; }
+          if (String(boxes[b].prev || "") === e.detail) { counts.unchanged++; continue; }
+          const p = dry ? { ok: true, action: "dry" } : await postOwnEvent(tokens.get(owner), expected, boxes[b].trk, e);
+          if (!p.ok) { failed = true; counts.errors++; out.push({ sale: r.id_sale, trk: boxes[b].trk, result: "post_failed", why: p.action }); break; }
+          counts.own_posted++; out.push({ sale: r.id_sale, trk: boxes[b].trk, result: `own:${e.group}`, action: p.action });
+        }
+        if (limited) break;
+        if (!failed && !dry) {
+          const { error } = await byId(admin.from("customer_purchases").update({
+            jnt_ok_at: new Date().toISOString(), jnt_last_ev_at: lastEvAt(allEv), ...(jntFinal ? { jnt_final: jntFinal } : {}),
+          }));
+          if (error) { counts.errors++; out.push({ sale: r.id_sale, trk, result: "error", error: error.message }); }
+        }
+        continue;
+      }
+
       const guard = (q: any) => q.eq("id", r.id).eq("owner_user_id", owner).eq("delivery_status", r.delivery_status);
       if (!dry) await guard(admin.from("customer_purchases").update({ jnt_try_at: new Date().toISOString() }));
-      let ev: Ev[] | null = null, why = "";
-      for (let attempt = 0; attempt < 2 && !ev; attempt++) {
-        if (attempt) await sleep(2000); // a failed read: fetch the page again once (fresh signed payload)
-        try { ev = await fetchEvents(trk); } catch (e) { why = String((e as any)?.message || e); if (isLimited(why)) break; }
-      }
+      const { ev, why } = await readEvents(trk);
       if (!ev) {
         if (isLimited(why)) { limited = true; out.push({ sale: r.id_sale, trk, result: "limited", why }); break; }
         counts.errors++; out.push({ sale: r.id_sale, trk, result: "fetch_failed", why }); // order untouched; retried in 10 min
@@ -186,8 +273,8 @@ serve(async (req) => {
       if (wErr) throw wErr;
       leased = false;
     }
-    const summary = { dry, ms: Date.now() - startedAt, due: due.length, ...counts, limited, cooldown_until, changes: out };
-    console.log("jnt-track-sync", JSON.stringify({ dry, due: due.length, ...counts, limited }));
+    const summary = { dry, ms: Date.now() - startedAt, due: all.length, own_due: ownDue.length, ...counts, limited, cooldown_until, changes: out };
+    console.log("jnt-track-sync", JSON.stringify({ dry, due: all.length, own_due: ownDue.length, ...counts, limited }));
     if (!dry) await admin.from("ops_automation_log").insert({ job: "jnt-track-sync", dry, summary });
     return json(200, summary);
   } catch (e) {

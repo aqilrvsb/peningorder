@@ -130,3 +130,45 @@ export function lastEvAt(ev: Ev[]): string | null {
   if (!ev.length) return null;
   return new Date(Math.max(...ev.map((e) => e.ts)) * 1000).toISOString();
 }
+
+// ---- BYOC J&T: a client's own J&T account (pd_order_id 'own:jnt:…'), owner 20/12 ----
+// J&T's blibli API has no webhook, so this sync reads the parcel on tracking.my and posts the result to
+// courier-webhook as the same ParcelDaily status group Ninja Van / Pos Laju BYOC send. courier-webhook then
+// applies it exactly like theirs: Delivered → Success, Return → Return (reason after " — "), every other
+// status only refreshes seos, the client's Track / Notify settings and the customer WhatsApp. COD collection
+// stays manual, as for Ninja Van. final = no more reads needed (Delivered, or back at the sender).
+export type OwnJntEvent = { group: string; detail: string; final: "Delivered" | "Returned" | null };
+
+function seosGroup(seos: string, last: Ev): string {
+  if (seos.startsWith("J&T: On Delivery hari ini")) return "On Delivery";
+  if (seos.startsWith("J&T: Failed delivery attempt") || seos.startsWith("J&T: Problem")) return "Problematic Processing";
+  if (seos.startsWith("J&T: Menunggu pickup")) return "Waiting Pickup";
+  if (seos.startsWith("J&T: Sampai di DP")) return "In transit";
+  if (/^On Delivery/i.test(last.s)) return "On Delivery";
+  if (/^Picked Up/i.test(last.s)) return "Picked up";
+  if (/^(Departure|Arrived)/i.test(last.s)) return "In transit";
+  return "Processing";
+}
+
+export function ownJntEvent(ev: Ev[]): OwnJntEvent | null {
+  const v = classify(ev);
+  if (v.kind === "skip") return null;
+  if (v.kind === "success") {
+    const who = (v.who || "").trim();
+    const detail = who && !/^penerima sendiri$/i.test(who) ? `Successful Delivery — diterima ${who}` : "Successful Delivery";
+    return { group: "Delivered", detail, final: "Delivered" };
+  }
+  if (v.kind === "return") {
+    const w = returnWatch(ev);
+    if (w.final === "Returned") return { group: "Returned", detail: `Returned to Sender — ${v.reason}`, final: "Returned" };
+    if (w.final === "Delivered") return { group: "Returned", detail: `Returned to Sender — ${v.reason} (J&T: ${w.note})`, final: "Delivered" };
+    return { group: "Return in transit", detail: `Return in transit — ${v.reason}`, final: null };
+  }
+  return { group: seosGroup(v.seos, ev[0]), detail: v.seos, final: null };
+}
+
+// AJWA and BYOC parcels share one tracking.my budget: least recently read first (never read first), stable.
+export function mergeDue<T extends { jnt_ok_at?: string | null }>(a: T[], b: T[]): T[] {
+  const key = (r: T) => (r.jnt_ok_at ? Date.parse(r.jnt_ok_at) : -Infinity);
+  return [...a, ...b].map((r, i) => ({ r, i })).sort((x, y) => key(x.r) - key(y.r) || x.i - y.i).map((x) => x.r);
+}

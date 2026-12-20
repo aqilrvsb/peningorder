@@ -2,7 +2,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  CourierError, loadOwnCourierConfig, ownBook, ownBookTwoBoxes, OWN_COURIER_READY, OWN_COURIERS, providerOf, type OwnCourier,
+  CourierError, loadOwnCourierConfig, ownBook, ownBookTwoBoxes, ownCourierLive, OWN_COURIERS, providerOf, type OwnCourier,
 } from "../_shared/own-couriers.ts";
 import { bookingFingerprint, inFlight, orphanCandidates, resolveOrphans, rowGuard, type LedgerSummary } from "../_shared/pd-dupe.ts";
 import { ledgerForSale, ledgerInsert, ledgerMarkCancelled, ledgerUpdate, pdCancel, pdStatuses } from "../_shared/pd-ledger.ts";
@@ -92,8 +92,10 @@ async function bookOwnCourier(service: any, ownerUuid: string, courier: string, 
   }
   const c = courier as OwnCourier;
   const cfg = await loadOwnCourierConfig(service, ownerUuid, c);
-  if (!cfg || !cfg.enabled || !OWN_COURIER_READY[c]) {
-    return fail(`${OWN_LABEL[c]} belum disetup / belum aktif di Courier Settings → Kurier Sendiri.`, { code: "courier_not_configured", courier });
+  const switchedOn = !!cfg?.enabled;
+  if (!ownCourierLive(cfg)) {
+    const why = c === "jnt" && switchedOn ? " (tekan Test Connection sehingga berjaya)" : "";
+    return fail(`${OWN_LABEL[c]} belum disetup / belum aktif di Courier Settings → Kurier Sendiri${why}.`, { code: "courier_not_configured", courier });
   }
   const { data: pc } = await service.from("parceldaily_config")
     .select("sender_name, sender_phone, sender_email, sender_line1, sender_line2, sender_city, sender_postcode, sender_state, is_dropoff")

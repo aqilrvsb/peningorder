@@ -12,7 +12,14 @@ import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
 import {
   JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyCheckDetail, jntLegacyForm, jntLegacyKeyCheck, jntLegacyLabelForm,
   jntLegacyOrderDetail, jntLegacyOrderId, parseJntLegacyCancel, parseJntLegacyOrder, resolveJntLegacyCreds, type JntLegacyCreds,
+  jntBookingAllowed,
 } from "./jnt-legacy.ts";
+
+/** May this tenant book with this own courier now? Switched on + adapter live; J&T also needs a passed Test Connection. */
+export function ownCourierLive(cfg: OwnCourierConfig | null): cfg is OwnCourierConfig {
+  if (!cfg || !cfg.enabled || !OWN_COURIER_READY[cfg.courier]) return false;
+  return cfg.courier !== "jnt" || jntBookingAllowed(cfg);
+}
 
 export type OwnCourier = "ninjavan" | "poslaju" | "jnt";
 export const OWN_COURIERS: OwnCourier[] = ["ninjavan", "poslaju", "jnt"];
@@ -32,11 +39,13 @@ export interface OwnCourierConfig {
   customer_code: string | null;
   password: string | null;
   webhook_token: string;
+  last_test_ok?: boolean | null;       // last Test Connection (J&T books only after a pass, jntBookingAllowed)
   merchant_ref_prefix?: string | null; // Ninja Van "Bisnes Owner" commission tag, e.g. "BISNESOWNER-Lavella"
 }
 
-/** Couriers whose booking adapter is live. The settings UI marks the rest "Akan datang". */
-export const OWN_COURIER_READY: Record<OwnCourier, boolean> = { ninjavan: true, poslaju: true, jnt: false };
+/** Couriers whose booking adapter is live. The settings UI marks the rest "Akan datang".
+ *  J&T (owner 20/12, plug and play): live, but a client's J&T books only after its Test Connection passed. */
+export const OWN_COURIER_READY: Record<OwnCourier, boolean> = { ninjavan: true, poslaju: true, jnt: true };
 
 export class CourierError extends Error {
   constructor(message: string, public details?: unknown) {

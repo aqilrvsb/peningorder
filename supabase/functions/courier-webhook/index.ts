@@ -5,7 +5,8 @@
 //   /functions/v1/courier-webhook?c=<courier>&t=<own_courier_config.webhook_token>
 // The token picks the tenant. Ninja Van calls are also verified with their HMAC header
 // (X-Ninjavan-Hmac-Sha256 = base64(HMAC-SHA256(raw body, Client Secret))). Pos Laju doesn't sign,
-// so its account_no must match the tenant's Account Number.
+// so its account_no must match the tenant's Account Number. J&T has no webhook: jnt-track-sync reads
+// tracking.my and posts { tracking, group, detail } with the cron secret (x-cron-secret).
 //
 // Applies statuses exactly like parceldaily-webhook (the same per-status Track / Notify settings,
 // keyed by the ParcelDaily status groups in src/lib/trackingStatuses.ts):
@@ -184,6 +185,13 @@ function poslajuGroup(code: string): string {
   return "In transit"; // hub / linehaul / inbound / international scans
 }
 
+// ---------------------------------------------------------------- J&T
+/** The groups jnt-track-sync may send (the same ParcelDaily groups as above; never Cancelled / COD Remitted). */
+const JNT_GROUPS = new Set([
+  "Shipment Data Received", "Waiting Pickup", "Picked up", "In transit", "On Delivery", "Self Collect",
+  "Problematic Processing", "Processing", "Delivered", "Return in transit", "Returned",
+]);
+
 // ---------------------------------------------------------------- Handler
 const ORDER_COLS =
   "id, tracking_number, delivery_status, seos, kurier, name_customer, phone_customer, marketer_id_staff, id_sale, pd_order_id, owner_user_id, address_customer, city_customer, postcode_customer, state_customer, total_sale, nota_staff, date_return, type_payment, date_payment, bundle:logistic_bundles(name)";
@@ -204,6 +212,7 @@ serve(async (req) => {
 
   const headersObj: Record<string, string> = {};
   req.headers.forEach((v, k) => (headersObj[k] = v));
+  if (headersObj["x-cron-secret"]) headersObj["x-cron-secret"] = "[redacted]"; // J&T sync calls carry the cron secret
   const log: Record<string, unknown> = {
     webhook_type: `own_${courier || "unknown"}`,
     request_method: req.method,
@@ -260,6 +269,20 @@ serve(async (req) => {
       detail = [payload.event_name, payload.reason_description].map((v) => String(v || "").trim()).filter(Boolean).join(" - ");
       remit = status === "REMMIT"; // "Remittance Done By Rider" = COD collected
       group = status ? (remit ? "COD Remitted" : poslajuGroup(status)) : "";
+    } else if (courier === "jnt") {
+      // J&T's blibli API has no webhook: jnt-track-sync reads the parcel on tracking.my and posts the
+      // status group here (jnt-track-sync/logic.ts ownJntEvent), signed with the platform cron secret.
+      // From here on it is handled exactly like Ninja Van / Pos Laju. COD collection stays manual.
+      const { data: sec } = await supabase.from("platform_secrets").select("value").eq("key", "cron_secret").maybeSingle();
+      const expected = clean((sec?.value as any)?.secret);
+      const given = clean(req.headers.get("x-cron-secret"));
+      if (!expected || !given || !safeEqual(given, expected)) {
+        return await finish(401, { error: "unauthorized" }, { error_message: "jnt: bad x-cron-secret", parsed_data: { owner: ownerId } });
+      }
+      tracking = clean(payload.tracking);
+      status = clean(payload.group);
+      group = JNT_GROUPS.has(status) ? status : "";
+      detail = clean(payload.detail).slice(0, 300) || status;
     } else {
       return await finish(200, { ok: true, action: "courier_not_supported_yet" }, { parsed_data: { owner: ownerId } });
     }

@@ -194,3 +194,9 @@ export function jntLegacyLabelForm(c: JntLegacyCreds, awb: string): string {
     data_digest: awb,
   }).toString();
 }
+
+// Plug and play (owner 20/12): J&T has no sandbox, so a client's J&T books only once its own keys passed
+// Test Connection (own_courier_config.last_test_ok, cleared by the form whenever a key changes).
+export function jntBookingAllowed(cfg: { enabled?: boolean | null; last_test_ok?: boolean | null } | null | undefined): boolean {
+  return !!cfg && cfg.enabled === true && cfg.last_test_ok === true;
+}

@@ -3,7 +3,7 @@
 // Susu Ajwa's design: small batches every minute, ~5 s jittered gap, backoff 1→2→4→8→15→30 min on a refusal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextCooldown, isLimited, gapMs, isDue, BATCH, classify, successPatch, returnWatch, lastEvAt, PROBLEM_RE } from './logic.ts';
+import { nextCooldown, isLimited, gapMs, isDue, BATCH, classify, successPatch, returnWatch, lastEvAt, PROBLEM_RE, ownJntEvent, mergeDue } from './logic.ts';
 
 const T0 = Date.parse('2026-12-07T12:00:00Z');
 const ago = (min: number) => new Date(T0 - min * 60_000).toISOString();
@@ -109,4 +109,67 @@ test('returnWatch: a Delivered after Return Confirm (no Returned) is flagged wit
 test('lastEvAt: the newest event time, or null with no events', () => {
   assert.equal(lastEvAt(evs(E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-07T04:15:00Z', 'On Delivery'))), '2026-12-07T04:15:00.000Z');
   assert.equal(lastEvAt([]), null);
+});
+
+// ---- BYOC J&T (a client's own J&T account, pd_order_id 'own:jnt:…') ----
+// The events become the same status groups Ninja Van / Pos Laju BYOC send to courier-webhook, so
+// Success / Return, the per-status Track / Notify settings and the customer WhatsApp all work the same.
+test('ownJntEvent: no events -> nothing to send', () => {
+  assert.equal(ownJntEvent([]), null);
+});
+
+test('ownJntEvent: Delivered -> group Delivered, final, Successful Delivery', () => {
+  const e = ownJntEvent(evs(E('2026-12-07T09:21:00Z', 'Delivered - Penerima Sendiri'), E('2026-12-07T04:15:00Z', 'On Delivery')));
+  assert.deepEqual(e, { group: 'Delivered', detail: 'Successful Delivery', final: 'Delivered' });
+});
+
+test('ownJntEvent: delivered to someone else keeps who took it', () => {
+  const e: any = ownJntEvent(evs(E('2026-12-07T09:21:00Z', 'Delivered - Jiran')));
+  assert.equal(e.detail, 'Successful Delivery — diterima Jiran');
+  assert.ok(!PROBLEM_RE.test(e.detail));
+});
+
+test('ownJntEvent: picked up / hub scans / out for delivery map to the ParcelDaily groups', () => {
+  assert.equal(ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'Picked Up')))!.group, 'Picked up');
+  assert.equal(ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-06T01:00:00Z', 'Departure')))!.group, 'In transit');
+  assert.equal(ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-06T01:00:00Z', 'Arrived')))!.group, 'In transit');
+  const d = ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-07T04:15:00Z', 'On Delivery')))!;
+  assert.equal(d.group, 'On Delivery');
+  assert.equal(d.final, null);
+});
+
+test('ownJntEvent: not picked up yet -> Waiting Pickup', () => {
+  assert.equal(ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'On Hold - Parcel not ready')))!.group, 'Waiting Pickup');
+});
+
+test('ownJntEvent: a failed delivery attempt -> Problematic Processing with the reason', () => {
+  const e = ownJntEvent(evs(E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-06T03:00:00Z', 'On Delivery'),
+    E('2026-12-06T08:00:00Z', 'On Hold - Customer not available')))!;
+  assert.equal(e.group, 'Problematic Processing');
+  assert.match(e.detail, /Failed delivery attempt 1x: Customer not available/);
+});
+
+test('ownJntEvent: Return on the way back vs Returned (final), reason after an em dash', () => {
+  const back = [E('2026-12-05T05:36:00Z', 'Picked Up'), E('2026-12-08T02:05:00Z', 'Return Confirm - Receiver refuses to pay COD'),
+    E('2026-12-09T09:07:00Z', 'Departure')];
+  const going = ownJntEvent(evs(...back))!;
+  assert.deepEqual(going, { group: 'Return in transit', detail: 'Return in transit — Receiver refuses to pay COD', final: null });
+  const done = ownJntEvent(evs(...back, E('2026-12-10T07:39:00Z', 'Returned - UGVuZXJpbWEgU2VuZGlyaQ==')))!;
+  assert.deepEqual(done, { group: 'Returned', detail: 'Returned to Sender — Receiver refuses to pay COD', final: 'Returned' });
+});
+
+test('ownJntEvent: Delivered after a Return (no Returned) -> Returned, flagged in the text, final', () => {
+  const e = ownJntEvent(evs(E('2026-12-03T02:05:00Z', 'Return Confirm - Receiver refuses to pay COD'),
+    E('2026-12-04T05:00:00Z', 'Delivered - Penerima Sendiri', 'Drop Point JHR999 - KOTA UJIAN')))!;
+  assert.equal(e.group, 'Returned');
+  assert.equal(e.final, 'Delivered');
+  assert.match(e.detail, /^Returned to Sender — Receiver refuses to pay COD \(J&T: Delivered - Penerima Sendiri @ DP JHR999 \(04\/12\)\)$/);
+});
+
+// AJWA and BYOC parcels share one tracking.my budget: the least recently read go first, never-read first.
+test('mergeDue: oldest jnt_ok_at first across both lists, never-read first, stable', () => {
+  const a = [{ id: 'a1', jnt_ok_at: null }, { id: 'a2', jnt_ok_at: ago(500) }];
+  const b = [{ id: 'b1', jnt_ok_at: ago(900) }, { id: 'b2', jnt_ok_at: null }];
+  assert.deepEqual(mergeDue(a, b).map((x) => x.id), ['a1', 'b2', 'b1', 'a2']);
+  assert.deepEqual(mergeDue(a, []).map((x) => x.id), ['a1', 'a2']);
 });

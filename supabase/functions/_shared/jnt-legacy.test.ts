@@ -8,6 +8,7 @@ import {
   jntLegacySign, resolveJntLegacyCreds, jntLegacyOrderDetail, jntLegacyOrderId, jntLegacyForm,
   parseJntLegacyOrder, parseJntLegacyCancel, jntLegacyCancelDetail, jntLegacyLabelForm, jntLegacyKeyCheck,
   jntLegacyCheckDetail,
+  jntBookingAllowed,
 } from './jnt-legacy.ts';
 
 const creds = { username: 'USERX', apiKey: 'APIKEYX', signingKey: 'SIGNKEYX', cuscode: 'JTMY000001' };
@@ -172,4 +173,15 @@ test('label form: account = username, password = api key, customercode, billcode
   });
   assert.equal(p.get('msg_type'), '1');
   assert.equal(p.get('data_digest'), '630012345678');
+});
+
+// Plug and play (owner 20/12): a client's J&T books only after its own keys passed Test Connection —
+// a client who changes a key goes back to "Belum test" (the form clears last_test_ok on save).
+test('jntBookingAllowed: switched on AND last Test Connection passed', () => {
+  assert.equal(jntBookingAllowed({ enabled: true, last_test_ok: true }), true);
+  assert.equal(jntBookingAllowed({ enabled: true, last_test_ok: false }), false);
+  assert.equal(jntBookingAllowed({ enabled: true, last_test_ok: null }), false);
+  assert.equal(jntBookingAllowed({ enabled: true }), false);
+  assert.equal(jntBookingAllowed({ enabled: false, last_test_ok: true }), false);
+  assert.equal(jntBookingAllowed(null), false);
 });

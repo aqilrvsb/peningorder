@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -13,11 +13,14 @@ import { OWN_COURIERS, type OwnCourier } from '@/hooks/useCourierProvider';
 
 // Couriers whose booking is live (keep in sync with OWN_COURIER_READY in
 // supabase/functions/_shared/own-couriers.ts). Others can be filled in but not switched on yet.
-const READY: Record<OwnCourier, boolean> = { ninjavan: true, poslaju: true, jnt: false };
+const READY: Record<OwnCourier, boolean> = { ninjavan: true, poslaju: true, jnt: true };
+// No sandbox (J&T): switched on only after its own keys passed Test Connection — the server checks the
+// same (jntBookingAllowed). Changing a key clears the last test, so it must pass again.
+const NEEDS_TEST: Record<OwnCourier, boolean> = { ninjavan: false, poslaju: false, jnt: true };
 
 type Field = { key: keyof Row; label: string; secret?: boolean; placeholder?: string; optional?: boolean };
 const META: Record<OwnCourier, {
-  name: string; tone: Tone; fields: Field[]; sandboxLabel: string; soon?: string; webhookHelp: string; credHelp: string;
+  name: string; tone: Tone; fields: Field[]; sandboxLabel: string; note?: string; webhookHelp: string; credHelp: string;
   /** No sandbox and no status webhook (J&T's blibli API): hide Environment + Webhook URL. */
   productionOnly?: boolean;
 }> = {
@@ -55,9 +58,9 @@ const META: Record<OwnCourier, {
     ],
     sandboxLabel: 'Production sahaja',
     productionOnly: true,
-    soon: 'Akan datang — sedang diuji dengan J&T. Boleh isi maklumat dahulu, kemudian tekan Test Connection.',
+    note: 'Cara aktifkan: isi Username + Customer Code → tekan Test Connection → bila berjaya, hidupkan Aktif dan Simpan. Tempahan, label, batal dan status parcel (Success / Return) berjalan automatik.',
     credHelp: 'Minta dari IT / sales J&T anda: Username API dan Customer Code (cuscode). API Key dan Signing Key tak perlu diisi — PeningOrder guna kunci tetap. Isi API Key hanya jika J&T beri API Key khas untuk akaun anda.',
-    webhookHelp: 'J&T tiada webhook — status parcel dikemas kini melalui tracking J&T.',
+    webhookHelp: 'J&T tiada webhook — status parcel dikemas kini automatik melalui tracking J&T (setiap beberapa jam), termasuk WhatsApp pelanggan ikut tetapan status anda.',
   },
 };
 
@@ -98,6 +101,8 @@ export default function OwnCourierSettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<OwnCourier | null>(null);
   const [testing, setTesting] = useState<OwnCourier | null>(null);
+  // The keys as last loaded from the database: a changed key means the last Test Connection no longer counts.
+  const loaded = useRef<Partial<Record<OwnCourier, Row>>>({});
   const [copied, setCopied] = useState<OwnCourier | null>(null);
 
   const load = async () => {
@@ -108,6 +113,7 @@ export default function OwnCourierSettings() {
       for (const r of (data || []) as Row[]) {
         const clean = Object.fromEntries(Object.entries(r).map(([k, v]) => [k, SECRET_FIELDS.includes(k as keyof Row) ? (v ?? '') : v]));
         next[r.courier] = { ...emptyRow(r.courier), ...(clean as unknown as Row) };
+        loaded.current[r.courier] = next[r.courier];
       }
       return next;
     });
@@ -118,49 +124,67 @@ export default function OwnCourierSettings() {
   const setField = (c: OwnCourier, key: keyof Row, value: unknown) =>
     setRows((prev) => ({ ...prev, [c]: { ...prev[c], [key]: value } }));
 
+  const credsChanged = (c: OwnCourier) => META[c].fields.some((f) =>
+    String(rows[c][f.key] || '').trim() !== String(loaded.current[c]?.[f.key] || '').trim());
+  // J&T: only a passed Test Connection on the saved keys lets it be switched on.
+  const canEnable = (c: OwnCourier) => READY[c] && (!NEEDS_TEST[c] || (rows[c].last_test_ok === true && !credsChanged(c)));
+
   const refreshGates = () => {
     queryClient.invalidateQueries({ queryKey: ['courier-provider'] });
     queryClient.invalidateQueries({ queryKey: ['courier-configured'] });
   };
 
-  const save = async (c: OwnCourier) => {
+  const save = async (c: OwnCourier, quiet = false): Promise<boolean> => {
     const r = rows[c];
     const missing = META[c].fields.filter((f) => !f.optional && !String(r[f.key] || '').trim()).map((f) => f.label);
     if (r.enabled && missing.length) {
       toast({ title: 'Maklumat belum lengkap', description: `Sila isi: ${missing.join(', ')}`, variant: 'destructive' });
-      return;
+      return false;
     }
-    if (!user?.id) return;
+    if (!user?.id) return false;
+    const changed = credsChanged(c);
+    const enable = r.enabled && canEnable(c);
     setSaving(c);
     try {
       const payload: Record<string, unknown> = {
         owner_user_id: user.id,
         courier: c,
-        enabled: READY[c] ? r.enabled : false,
+        enabled: enable,
         environment: META[c].productionOnly ? 'production' : r.environment,
         updated_at: new Date().toISOString(),
+        // a changed key: the last Test Connection was for the old keys
+        ...(changed ? { last_test_ok: null, last_test_message: null, last_test_at: null } : {}),
       };
       for (const f of META[c].fields) payload[f.key] = String(r[f.key] || '').trim() || null;
       const { error } = await (supabase as any).from('own_courier_config').upsert(payload, { onConflict: 'owner_user_id,courier' });
       if (error) throw error;
-      toast({ title: 'Disimpan', description: `${META[c].name} dikemaskini.` });
+      if (!quiet) {
+        toast(r.enabled && !enable
+          ? { title: 'Disimpan — belum aktif', description: `Tekan Test Connection dulu. ${META[c].name} boleh diaktifkan selepas sambungan berjaya.` }
+          : { title: 'Disimpan', description: `${META[c].name} dikemaskini.` });
+      }
       await load();
       refreshGates();
+      return true;
     } catch (err: any) {
       toast({ title: 'Gagal simpan', description: err.message, variant: 'destructive' });
+      return false;
     } finally {
       setSaving(null);
     }
   };
 
   const test = async (c: OwnCourier) => {
+    // Test what is on screen: unsaved keys are saved first (switched off until the test passes).
+    if (credsChanged(c) && !(await save(c, true))) return;
     setTesting(c);
     try {
       const { data, error } = await supabase.functions.invoke('own-courier-test', { body: { courier: c } });
       if (error) throw error;
       toast({
         title: data?.ok ? 'Sambungan berjaya' : 'Sambungan gagal',
-        description: data?.message || '',
+        description: data?.ok && NEEDS_TEST[c] && !rows[c].enabled
+          ? `${data?.message || ''} Sekarang hidupkan Aktif dan tekan Simpan.` : (data?.message || ''),
         variant: data?.ok ? undefined : 'destructive',
       });
       await load();
@@ -203,11 +227,11 @@ export default function OwnCourierSettings() {
               </div>
               <label className="flex items-center gap-2 text-sm">
                 <span className="text-muted-foreground">Aktif</span>
-                <Switch checked={READY[c] && r.enabled} disabled={!READY[c]} onCheckedChange={(v) => setField(c, 'enabled', v)} />
+                <Switch checked={canEnable(c) && r.enabled} disabled={!canEnable(c)} onCheckedChange={(v) => setField(c, 'enabled', v)} />
               </label>
             </div>
 
-            {m.soon && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{m.soon}</p>}
+            {m.note && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{m.note}</p>}
             <p className="mt-3 text-xs text-muted-foreground">{m.credHelp}</p>
 
             <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -256,7 +280,7 @@ export default function OwnCourierSettings() {
             )}
 
             <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
-              <Button type="button" variant="outline" disabled={!saved || testing === c} onClick={() => test(c)}>
+              <Button type="button" variant="outline" disabled={(!saved && !credsChanged(c)) || testing === c || saving === c} onClick={() => test(c)}>
                 {testing === c ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PlugZap className="mr-2 h-4 w-4" />} Test Connection
               </Button>
               <Button type="button" disabled={saving === c} onClick={() => save(c)}>

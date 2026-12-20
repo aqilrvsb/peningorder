@@ -53,7 +53,7 @@ const PLAN_THEME: Record<string, PlanTheme> = {
     box: 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10', boxTitle: 'text-emerald-700 dark:text-emerald-300',
     tag: 'Kurier Sendiri', tagClass: 'bg-emerald-600 text-white', tagline: 'Untuk bisnes yang ada akaun kurier sendiri',
     courierTitle: 'Akaun kurier anda sendiri',
-    courierLines: ['Ninja Van, Pos Laju · J&T akan datang', 'Kadar pos ikut kontrak anda — tanpa ParcelDaily'],
+    courierLines: ['Ninja Van, Pos Laju, J&T', 'Kadar pos ikut kontrak anda — tanpa ParcelDaily'],
   },
   default: {
     bar: 'bg-slate-300', border: 'border-border/80', ring: 'ring-primary/20', tile: 'icon-tile-slate', check: 'text-emerald-600', button: '',
