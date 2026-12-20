@@ -9,7 +9,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { JNT_BASE, jntPasswordVariants, jntPost, jntTraceBody } from "../_shared/jnt.ts";
-import { JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyForm, jntLegacyKeyCheck } from "../_shared/jnt-legacy.ts";
+import { JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyCheckDetail, jntLegacyForm, jntLegacyKeyCheck } from "../_shared/jnt-legacy.ts";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -76,9 +76,11 @@ serve(async (req) => {
     return json(200, { mode: "client", shape, variants, wrong_key: wrongKey });
   }
 
-  // { mode: "legacy-client", owner_user_id } → the blibli API (Olive's). Tries the tenant's saved
-  // values in every Username / API Key / Signing Key arrangement with cancelOrder of an orderid that
-  // doesn't exist (nothing is booked or cancelled). Returns arrangement labels + J&T reasons only.
+  // { mode: "legacy-client", owner_user_id } → the blibli API (Olive's) with J&T's fixed signing key
+  // (platform_secrets 'jnt_partner'). Tries the tenant's saved values as Username / API Key with its
+  // Customer Code in a complete order weighing 500 kg: S03 = account not recognised, any other
+  // reason = keys accepted (the weight is refused, nothing is booked; an AWB is cancelled at once).
+  // Returns arrangement labels + J&T reasons only.
   if (body?.mode === "legacy-client") {
     const owner = String(body?.owner_user_id || "");
     if (!owner) return json(400, { error: "owner_user_id required" });
@@ -90,38 +92,40 @@ serve(async (req) => {
       api_account: String(cfg.api_account || "").trim(),
       private_key: String(cfg.private_key || "").trim(),
       password: String(cfg.password || "").trim(),
+      customer_code: String(cfg.customer_code || "").trim(),
     };
     const { data: partnerRow } = await admin.from("platform_secrets").select("value").eq("key", "jnt_partner").maybeSingle();
-    const partner = (partnerRow?.value || {}) as { api_key?: string; signing_key?: string };
-    const check = async (username: string, apiKey: string, signingKey: string) => {
-      const c = { username, apiKey, signingKey, cuscode: "" };
-      const { body: form } = jntLegacyForm(jntLegacyCancelDetail(c, `CHK-${crypto.randomUUID().slice(0, 8)}`, "selftest"), signingKey);
-      try {
-        const res = await fetch(JNT_LEGACY_URL.cancel, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form });
+    const signingKey = String((partnerRow?.value as any)?.signing_key || "");
+    if (!signingKey) return json(400, { error: "jnt_partner.signing_key missing" });
+    const check = async (username: string, apiKey: string, cuscode: string) => {
+      const c = { username, apiKey, signingKey, cuscode };
+      const orderid = `CHK-${crypto.randomUUID().slice(0, 8)}`;
+      const post = async (url: string, detail: Record<string, unknown>) => {
+        const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: jntLegacyForm(detail, signingKey).body });
         const text = await res.text();
-        let parsed: any = null;
-        try { parsed = JSON.parse(text); } catch (_) { /* reported below */ }
-        const k = jntLegacyKeyCheck(parsed);
-        return { http: res.status, accepted: k.accepted, reason: k.reason.slice(0, 160), raw_shape: parsed ? Object.keys(parsed).join(",") : text.slice(0, 60) };
+        try { return JSON.parse(text); } catch (_) { return null; }
+      };
+      try {
+        const k = jntLegacyKeyCheck(await post(JNT_LEGACY_URL.order, jntLegacyCheckDetail(c, orderid)));
+        let cancelled: string | null = null;
+        if (k.awb) cancelled = JSON.stringify(await post(JNT_LEGACY_URL.cancel, jntLegacyCancelDetail(c, orderid, "Ujian dibatalkan"))).slice(0, 160);
+        return { accepted: k.accepted, reason: k.reason.slice(0, 160), booked_then_cancel: k.awb ? cancelled : undefined };
       } catch (e: any) {
-        return { http: 0, accepted: false, reason: `fetch_failed: ${String(e?.message || e).slice(0, 120)}`, raw_shape: "" };
+        return { accepted: false, reason: `fetch_failed: ${String(e?.message || e).slice(0, 120)}` };
       }
     };
     const names = Object.keys(vals).filter((k) => vals[k]);
     const results: Record<string, unknown>[] = [];
-    results.push({ arrangement: "baseline_fake_keys", ...(await check("xfakeuser", "xfakeapi", "xfakesign")) });
-    for (const u of names) for (const a of names) for (const s of names) {
-      if (u === a || u === s || a === s) continue;
-      results.push({ arrangement: `username=${u} api_key=${a} signing=${s}`, ...(await check(vals[u], vals[a], vals[s])) });
-    }
-    if (partner.api_key && partner.signing_key) {
-      for (const u of names) results.push({ arrangement: `username=${u} + partner keys`, ...(await check(vals[u], partner.api_key, partner.signing_key)) });
+    results.push({ arrangement: "baseline_fake_account", ...(await check("xfakeuser", "xfakeapi", "XFAKE00000")) });
+    const extra = (Array.isArray(body?.extra_usernames) ? body.extra_usernames : []).map(String);
+    for (const u of [...names, ...extra.map((_: string, i: number) => `extra_${i}`)]) for (const a of names) {
+      const uv = u.startsWith("extra_") ? extra[Number(u.slice(6))] : vals[u];
+      if (u === a || uv === vals[a]) continue;
+      results.push({ arrangement: `username=${u} api_key=${a} cuscode=customer_code`, ...(await check(uv, vals[a], vals.customer_code)) });
     }
     return json(200, {
       mode: "legacy-client",
       shape: Object.fromEntries(Object.entries(vals).map(([k, v]) => [`${k}_len`, v.length])),
-      customer_code_len: String(cfg.customer_code || "").trim().length,
-      partner_key_saved: !!(partner.api_key && partner.signing_key),
       results,
     });
   }

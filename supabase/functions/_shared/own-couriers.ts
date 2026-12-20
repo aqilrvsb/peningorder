@@ -10,8 +10,8 @@
 
 import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
 import {
-  JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyForm, jntLegacyKeyCheck, jntLegacyLabelForm, jntLegacyOrderDetail,
-  jntLegacyOrderId, parseJntLegacyCancel, parseJntLegacyOrder, resolveJntLegacyCreds, type JntLegacyCreds,
+  JNT_LEGACY_URL, jntLegacyCancelDetail, jntLegacyCheckDetail, jntLegacyForm, jntLegacyKeyCheck, jntLegacyLabelForm,
+  jntLegacyOrderDetail, jntLegacyOrderId, parseJntLegacyCancel, parseJntLegacyOrder, resolveJntLegacyCreds, type JntLegacyCreds,
 } from "./jnt-legacy.ts";
 
 export type OwnCourier = "ninjavan" | "poslaju" | "jnt";
@@ -393,9 +393,9 @@ export async function poslajuCancel(service: any, cfg: OwnCourierConfig, trackin
 }
 
 // ---------------------------------------------------------------- J&T booking (blibli API, as Olive)
-// No sandbox and no webhook. The client saves Username + Customer Code; API Key + Signing Key are
-// PeningOrder's fixed J&T partner keys (platform_secrets 'jnt_partner' {api_key, signing_key})
-// unless the client saved its own. Cancel needs the orderid sent at booking: each booking is
+// No sandbox and no webhook. The client saves Username + API Key + Customer Code (from J&T's IT);
+// the Signing Key is J&T's fixed one (platform_secrets 'jnt_partner' {signing_key}, verified live
+// 20/12) unless the client saved its own. Cancel needs the orderid sent at booking: each booking is
 // logged in ops_automation_log (job 'jnt-booking', service role only) and read back on cancel.
 const JNT_BOOKING_JOB = "jnt-booking";
 
@@ -600,12 +600,20 @@ export async function testConnection(service: any, cfg: OwnCourierConfig): Promi
     return `Berjaya login Pos Laju (${cfg.environment === "sandbox" ? "Staging" : "Production"}).`;
   }
   if (cfg.courier === "jnt") {
-    // J&T has no login call: cancel an orderid that doesn't exist. Nothing is booked or cancelled.
+    // J&T has no login call: send a complete order weighing 500 kg. J&T checks signature (S02)
+    // and account (S03) first, then refuses the weight — nothing is booked. Should J&T ever book
+    // it anyway, it is cancelled straight away.
     const c = await jntCreds(service, cfg);
-    const { body } = jntLegacyForm(jntLegacyCancelDetail(c, `CHK-${shortId()}`, "Test Connection"), c.signingKey);
-    const check = jntLegacyKeyCheck(await jntPost(JNT_LEGACY_URL.cancel, body));
+    const orderid = `CHK-${shortId()}`;
+    const { body } = jntLegacyForm(jntLegacyCheckDetail(c, orderid), c.signingKey);
+    const check = jntLegacyKeyCheck(await jntPost(JNT_LEGACY_URL.order, body));
+    if (check.awb) {
+      const { body: cancelBody } = jntLegacyForm(jntLegacyCancelDetail(c, orderid, "Test Connection"), c.signingKey);
+      const cancelled = parseJntLegacyCancel(await jntPost(JNT_LEGACY_URL.cancel, cancelBody).catch(() => null));
+      if (!cancelled.ok) console.error("jnt test booking not cancelled:", check.awb, cancelled.reason);
+    }
     if (!check.accepted) throw new CourierError(`J&T: ${check.reason}`);
-    return "Kunci J&T diterima (ujian tanpa tempahan). Customer Code disemak pada tempahan pertama.";
+    return "Akaun J&T diterima (Username, API Key & Customer Code betul). Ujian tanpa tempahan.";
   }
   throw new CourierError(`Kurier ${cfg.courier} belum disokong.`);
 }

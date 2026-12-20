@@ -7,9 +7,11 @@
 //   cancelOrder  https://api.jtexpress.my/blibli/order/cancelOrder   (exists — answers like createOrder;
 //                fields from J&T's official doc: username, api_key, orderid, remark)
 //   label        ylstandard …/facelistAction!print.action            (Olive, production)
-// Credentials: the client gives Username + Customer Code (cuscode); API Key + Signing Key are the
-// fixed partner keys J&T gave PeningOrder (platform_secrets 'jnt_partner'), unless the client
-// saved its own. Pure functions only (no imports with side effects) so node:test can load it.
+// Credentials (verified live 20/12/2026): the Signing Key ("key") is J&T's fixed one — the same
+// for every account, kept in platform_secrets 'jnt_partner' {signing_key}; with it S02 disappears.
+// Username + API Key + Customer Code are per account, issued by J&T's IT (Olive's: a custom
+// username, api_key = username + "123"); a wrong set answers S03. Pure functions only (no
+// imports with side effects) so node:test can load it.
 import { md5Bytes } from "./jnt.ts";
 
 export const JNT_LEGACY_URL = {
@@ -112,9 +114,15 @@ export function jntLegacyForm(detail: Record<string, unknown>, signingKey: strin
   return { dataParam, body: new URLSearchParams({ data_param: dataParam, data_sign: jntLegacySign(dataParam, signingKey) }).toString() };
 }
 
+// Codes seen live (20/12/2026): S02 with any wrong signing key; S03 "非法的客户公司编号" when
+// username / api_key / cuscode don't match an API account; S14 cancel of an unknown orderid;
+// S40 an order missing its parcel fields.
 const REASONS: Record<string, string> = {
   S01: "S01 — format permintaan ditolak J&T.",
-  S02: "S02 — J&T tolak kunci (Username / API Key / Signing Key salah, atau akaun belum dibuka untuk API).",
+  S02: "S02 — tandatangan ditolak J&T (Signing Key salah).",
+  S03: "S03 — J&T tak kenal akaun ini (Username / API Key / Customer Code salah, atau akaun belum dibuka untuk API).",
+  S14: "S14 — order tidak dijumpai di J&T.",
+  S40: "S40 — maklumat order tidak lengkap / tidak sah.",
 };
 const explain = (reason: string) => REASONS[reason.toUpperCase()] || reason;
 const firstItem = (json: any) => {
@@ -150,14 +158,29 @@ export function parseJntLegacyCancel(json: any): { ok: true } | { ok: false; rea
 }
 
 /**
- * Test Connection without booking: cancel an orderid that doesn't exist. J&T checks the keys
- * first — S02 means they're wrong; any other answer ("not found" etc.) means they were accepted.
+ * Test Connection without booking: a complete order weighing 500 kg (J&T's limit is far lower).
+ * J&T checks the signature (S02) and the account (S03) before the parcel fields, so S02/S03 =
+ * keys wrong and any other reason = keys accepted. Fake parcel data only.
  */
-export function jntLegacyKeyCheck(json: any): { accepted: boolean; reason: string } {
-  if (!json || typeof json !== "object") return { accepted: false, reason: "Tiada jawapan sah dari J&T." };
+export function jntLegacyCheckDetail(c: JntLegacyCreds, orderid: string): Record<string, unknown> {
+  return {
+    username: c.username, api_key: c.apiKey, orderid,
+    shipper_name: "Ujian PeningOrder", shipper_addr: "No 1 Jalan Ujian, Shah Alam, Selangor", shipper_contact: "Ujian PeningOrder",
+    shipper_phone: "60123456789", sender_zip: "40000",
+    receiver_name: "Ujian Sambungan", receiver_addr: "No 9 Jalan Ujian, Kuala Lumpur", receiver_zip: "50000", receiver_phone: "60198765432",
+    qty: 1, weight: 500, servicetype: "6", item_name: "UJIAN SAMBUNGAN", goodsdesc: "UJIAN SAMBUNGAN",
+    goodsType: "PARCEL", payType: "PP_PM", cuscode: c.cuscode,
+  };
+}
+
+/** Reads the Test Connection reply. `awb` set = J&T booked it anyway: the caller must cancel it. */
+export function jntLegacyKeyCheck(json: any): { accepted: boolean; reason: string; awb: string } {
+  if (!json || typeof json !== "object") return { accepted: false, reason: "Tiada jawapan sah dari J&T.", awb: "" };
+  const awb = clean(json?.details?.[0]?.awb_no);
+  if (awb) return { accepted: true, reason: "", awb };
   const reason = reasonOf(json);
-  if (/^S0?[12]$/i.test(reason)) return { accepted: false, reason: explain(reason) };
-  return { accepted: true, reason };
+  if (/^S0?[123]$/i.test(reason)) return { accepted: false, reason: explain(reason), awb: "" };
+  return { accepted: true, reason, awb: "" };
 }
 
 /** Label print form (Olive): account = Username, password = API Key, customercode. Returns a PDF. */

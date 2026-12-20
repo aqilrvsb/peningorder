@@ -48,15 +48,15 @@ const META: Record<OwnCourier, {
     // Column mapping (see supabase/functions/_shared/jnt-legacy.ts): api_account = Username,
     // customer_code = cuscode, password = API Key, private_key = Signing Key.
     fields: [
-      { key: 'api_account', label: 'Username', placeholder: 'Username API dari J&T' },
+      { key: 'api_account', label: 'Username (API)', placeholder: 'Username API dari IT J&T' },
+      { key: 'password', label: 'API Key', secret: true, placeholder: 'API Key dari IT J&T' },
       { key: 'customer_code', label: 'Customer Code (Cuscode)', placeholder: 'cth: JTMYxxxxxx' },
-      { key: 'password', label: 'API Key (pilihan)', secret: true, optional: true, placeholder: 'Kosongkan — guna kunci PeningOrder' },
-      { key: 'private_key', label: 'Signing Key (pilihan)', secret: true, optional: true, placeholder: 'Kosongkan — guna kunci PeningOrder' },
+      { key: 'private_key', label: 'Signing Key (pilihan)', secret: true, optional: true, placeholder: 'Kosongkan — guna kunci tetap J&T' },
     ],
     sandboxLabel: 'Production sahaja',
     productionOnly: true,
-    soon: 'Akan datang — sedang diuji dengan J&T. Boleh isi Username & Customer Code dahulu, kemudian tekan Test Connection.',
-    credHelp: 'Minta dari sales / cawangan J&T anda: Username API dan Customer Code (cuscode). API Key & Signing Key tak perlu diisi — PeningOrder guna kunci J&T sendiri. Isi hanya jika J&T beri kunci khas untuk akaun anda.',
+    soon: 'Akan datang — sedang diuji dengan J&T. Boleh isi maklumat dahulu, kemudian tekan Test Connection.',
+    credHelp: 'Minta dari IT / sales J&T anda (Order API): Username API, API Key dan Customer Code (cuscode). Username API biasanya nama khas, bukan kod JTMY dan bukan password app VIP. Signing Key tak perlu diisi.',
     webhookHelp: 'J&T tiada webhook — status parcel dikemas kini melalui tracking J&T.',
   },
 };

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   jntLegacySign, resolveJntLegacyCreds, jntLegacyOrderDetail, jntLegacyOrderId, jntLegacyForm,
   parseJntLegacyOrder, parseJntLegacyCancel, jntLegacyCancelDetail, jntLegacyLabelForm, jntLegacyKeyCheck,
+  jntLegacyCheckDetail,
 } from './jnt-legacy.ts';
 
 const creds = { username: 'USERX', apiKey: 'APIKEYX', signingKey: 'SIGNKEYX', cuscode: 'JTMY000001' };
@@ -132,10 +133,36 @@ test('parse cancel: success shapes, already-cancelled counts as done, S02 is a k
   assert.match((bad as { reason: string }).reason, /S02/);
 });
 
-test('key check: cancelling an orderid that does not exist proves the keys without booking', () => {
+// Live 20/12: with the right signing key J&T checks the account (S03 "非法的客户公司编号" when
+// username / api_key / cuscode don't match) BEFORE the parcel fields, so a full order with an
+// impossible weight proves the keys without booking.
+test('key check detail: full order, weight 500 kg (cannot be booked), client keys + cuscode', () => {
+  const d = jntLegacyCheckDetail(creds, 'CHK-1');
+  assert.equal(d.username, 'USERX');
+  assert.equal(d.api_key, 'APIKEYX');
+  assert.equal(d.cuscode, 'JTMY000001');
+  assert.equal(d.orderid, 'CHK-1');
+  assert.equal(d.weight, 500);
+  assert.ok(!('cod' in d));
+  for (const k of ['receiver_name', 'receiver_addr', 'receiver_zip', 'receiver_phone', 'shipper_addr', 'sender_zip']) assert.ok(String(d[k]).length > 0, k);
+});
+
+test('key check: S02/S03 = rejected, any other reason = keys accepted, an AWB = must cancel', () => {
+  const s03 = jntLegacyKeyCheck({ success: true, desc: 'success', details: [{ awb_no: '', orderid: 'CHK-1', status: 'Error', reason: 'S03', msg: '非法的客户公司编号' }] });
+  assert.equal(s03.accepted, false);
+  assert.match(s03.reason, /S03/);
   assert.equal(jntLegacyKeyCheck({ responseitems: [{ success: false, reason: 'S02' }] }).accepted, false);
-  assert.equal(jntLegacyKeyCheck({ details: [{ status: 'fail', reason: 'order not found' }] }).accepted, true);
+  const weight = jntLegacyKeyCheck({ details: [{ awb_no: '', status: 'Error', reason: 'S28', msg: 'weight' }] });
+  assert.deepEqual([weight.accepted, weight.awb], [true, '']);
+  const booked = jntLegacyKeyCheck({ details: [{ awb_no: '630011112222', status: 'success' }] });
+  assert.deepEqual([booked.accepted, booked.awb], [true, '630011112222']);
   assert.equal(jntLegacyKeyCheck(null).accepted, false);
+});
+
+test('reasons seen live read in Malay: S03 account, S14 order not found, S40 incomplete', () => {
+  assert.match((parseJntLegacyOrder({ details: [{ status: 'Error', reason: 'S03' }] }) as { reason: string }).reason, /Username.*API Key.*Customer Code/);
+  assert.match((parseJntLegacyCancel({ details: [{ status: 'Error', reason: 'S14' }] }) as { reason: string }).reason, /S14/);
+  assert.match((parseJntLegacyOrder({ details: [{ status: 'Error', reason: 'S40' }] }) as { reason: string }).reason, /S40/);
 });
 
 test('label form: account = username, password = api key, customercode, billcode as digest', () => {
