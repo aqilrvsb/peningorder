@@ -9,8 +9,9 @@
 //   label        ylstandard …/facelistAction!print.action            (Olive, production)
 // Credentials (verified live 20/12/2026): the Signing Key ("key") is J&T's fixed one — the same
 // for every account, kept in platform_secrets 'jnt_partner' {signing_key}; with it S02 disappears.
-// Username + API Key + Customer Code are per account, issued by J&T's IT (Olive's: a custom
-// username, api_key = username + "123"); a wrong set answers S03. Pure functions only (no
+// Username + Customer Code come from each client's J&T IT. API Key: owner decision 20/12 = one
+// fixed PeningOrder key for every client (platform_secrets 'jnt_partner' {api_key}); a client may
+// still save its own (Olive's was username + "123"). A wrong set answers S03. Pure functions only (no
 // imports with side effects) so node:test can load it.
 import { md5Bytes } from "./jnt.ts";
 

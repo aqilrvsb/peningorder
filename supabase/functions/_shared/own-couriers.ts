@@ -393,9 +393,9 @@ export async function poslajuCancel(service: any, cfg: OwnCourierConfig, trackin
 }
 
 // ---------------------------------------------------------------- J&T booking (blibli API, as Olive)
-// No sandbox and no webhook. The client saves Username + API Key + Customer Code (from J&T's IT);
-// the Signing Key is J&T's fixed one (platform_secrets 'jnt_partner' {signing_key}, verified live
-// 20/12) unless the client saved its own. Cancel needs the orderid sent at booking: each booking is
+// No sandbox and no webhook. The client saves Username + Customer Code (from J&T's IT); API Key and
+// Signing Key fall back to the fixed ones in platform_secrets 'jnt_partner' {api_key, signing_key}
+// (owner decision 20/12) unless the client saved its own. Cancel needs the orderid sent at booking: each booking is
 // logged in ops_automation_log (job 'jnt-booking', service role only) and read back on cancel.
 const JNT_BOOKING_JOB = "jnt-booking";
 
