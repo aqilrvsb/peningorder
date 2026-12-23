@@ -134,13 +134,16 @@ test('heldItems: dupes go to the newer order, with no Bizapp # and no agent ID',
   const held = [
     { sale: 'ON-31', nama: 'H', staff: 'S-1', why: 'No telefon sama dengan ON-30 #123456 (AJWA 6 KOTAK ORIGINAL) dalam 7 hari — pek sama: mungkin order berganda' },
     { sale: 'ON-32', nama: 'I', staff: 'S-1', why: 'Dupe (pek sama): AGENTX 03/12/2026 (P.RAMADAN)(COMBO D) #777' },
+    { sale: 'ON-33', nama: 'J', staff: 'S-1', why: 'Dupe (pek sama): USERAJWA 05/12/2026 (P.RAMADAN)(COMBO D) #888' },
   ];
   assert.deepEqual(dupeOthers(held), ['ON-30']);
-  const [a, b] = heldItems(held, new Map(), others);
+  const [a, b, c] = heldItems(held, new Map(), others);
   assert.equal(a.key, 'A|ON-31|held|dupe|ON-30');
   assert.equal(a.action, 'No. telefon sama dengan ON-30 (04/12, AJWA 6 KOTAK ORIGINAL). Sahkan order kedua betul atau padam salah satu, kemudian beritahu owner.');
-  assert.equal(b.action, 'No. telefon sama dengan order agen lain (03/12, COMBO D). Sahkan order kedua betul atau padam salah satu, kemudian beritahu owner.');
-  for (const x of [a, b]) assert.doesNotMatch(x.action + x.problem, /#|AGENTX|123456|777/);
+  // Owner 23/12: another agent's order cannot be deleted by our marketer -> ask the customer, then owner or delete ours.
+  assert.equal(b.action, 'Pelanggan ini dah beli pek sama melalui agen lain (03/12, COMBO D). Tanya pelanggan sama ada dia betul nak order kedua: kalau ya, beritahu owner; kalau tidak, padam order ini dalam PeningOrder.');
+  assert.equal(c.action, 'No. telefon sama dengan order AJWA lain (05/12, COMBO D). Sahkan order kedua betul atau padam salah satu, kemudian beritahu owner.');
+  for (const x of [a, b, c]) assert.doesNotMatch(x.action + x.problem, /#|AGENTX|USERAJWA|123456|777|888/);
 });
 
 test('changedItems + pospadaItems', () => {

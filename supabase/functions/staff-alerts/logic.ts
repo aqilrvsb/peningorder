@@ -166,10 +166,12 @@ export function heldItems(held: Row[], orders: Map<string, Row>, others: Map<str
     }
     const z = BZ_DUPE.exec(why);
     if (z) {
-      const who = z[1] === 'USERAJWA' ? 'order AJWA lain' : 'order agen lain';
       const pek = z[4].replace(/\(P\.RAMADAN\)/gi, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
-      out.push({ ...b, key: `A|${b.sale}|held|dupe|bz${z[2]}${z[3]}`, red: false, problem: 'Order belum di-key in — mungkin order berganda',
-        action: `No. telefon sama dengan ${who} (${z[2]}/${z[3]}, ${pek}). ${DUPE_TAIL}` });
+      const when = `${z[2]}/${z[3]}, ${pek}`;
+      // Owner 23/12: our marketer cannot delete another agent's Bizapp order -> ask the customer first.
+      const action = z[1] === 'USERAJWA' ? `No. telefon sama dengan order AJWA lain (${when}). ${DUPE_TAIL}`
+        : `Pelanggan ini dah beli pek sama melalui agen lain (${when}). Tanya pelanggan sama ada dia betul nak order kedua: kalau ya, beritahu owner; kalau tidak, padam order ini dalam PeningOrder.`;
+      out.push({ ...b, key: `A|${b.sale}|held|dupe|bz${z[2]}${z[3]}`, red: false, problem: 'Order belum di-key in — mungkin order berganda', action });
     }
   }
   return out;
