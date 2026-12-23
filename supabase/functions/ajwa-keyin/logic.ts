@@ -220,10 +220,24 @@ export function samePack(a: Pack, b: Pack): boolean {
 }
 // Bizapp done-list, same phone, last 7 days: same pack -> held; another pack -> keyed, reported as a repeat customer.
 // skipId = the OLD Bizapp order of a Reprocess: the only order its bypass covers (Susu Ajwa 07/12 rule 2).
-export function splitDupes(list: BzOrder[], phone: string, mine: Pack, now: Date, skipId = ''): { same: BzOrder[]; other: BzOrder[] } {
-  const hits = dupeHits(skipId ? list.filter((o) => String(o.id) !== skipId) : list, phone, mine.products, now);
+// dead = Bizapp ids of our PeningOrder orders that are no longer alive (Return / Cancelled / Rejected):
+// PeningOrder decides (owner 23/12 "100% follow order PeningOrder"), the same as poDupes (Susu Ajwa (a)(ii)).
+export function splitDupes(list: BzOrder[], phone: string, mine: Pack, now: Date, skipId = '', dead: ReadonlySet<string> = new Set()): { same: BzOrder[]; other: BzOrder[] } {
+  const hits = dupeHits(list.filter((o) => String(o.id) !== skipId && !dead.has(String(o.id))), phone, mine.products, now);
   const same = hits.filter((o) => samePack(mine, { products: bzProducts(o), mix: bzMix(o) }));
   return { same, other: hits.filter((o) => !same.includes(o)) };
+}
+// The `dead` set for splitDupes: Bizapp ids whose every linked PeningOrder order is no longer alive.
+const ALIVE = new Set(['Pending', 'Shipped', 'Success']);
+export function deadBizIds(rows: { bizapp_order_id?: string | null; delivery_status?: string | null }[]): Set<string> {
+  const alive = new Set<string>(), seen = new Set<string>();
+  for (const r of rows) {
+    const id = String(r.bizapp_order_id || '');
+    if (!/^\d+$/.test(id)) continue;
+    seen.add(id);
+    if (ALIVE.has(String(r.delivery_status || ''))) alive.add(id);
+  }
+  return new Set([...seen].filter((id) => !alive.has(id)));
 }
 
 // PeningOrder orders keyed in the last 7 days (Pending/Shipped/Success only), plus this run's key-ins:

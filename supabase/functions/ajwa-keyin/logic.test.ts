@@ -706,3 +706,32 @@ test('bzCompare: an orphan that reached its final J&T event more than 14 days ag
   assert.equal(bzCompare([old], [], [], NOW).orphans.length, 0);
   assert.equal(bzCompare([{ ...old, laststatusjntdelivery: 'On Hold [X]' }], [], [], NOW).orphans.length, 1, 'not final: stays listed');
 });
+
+// Owner 23/12 ("100% follow order PeningOrder"): our own Bizapp order whose PeningOrder order is no longer
+// alive (Return / Cancelled / Rejected) is not a duplicate — a customer re-ordering after a return must be keyed.
+test('splitDupes: a Bizapp order whose PeningOrder order is dead (Return) never holds', () => {
+  const now = new Date('2026-12-21T10:00:00Z');
+  const mine = { products: [A], mix: { susu: 4, coco: 0 } };
+  const list = [
+    bzo({ id: '31', productid: A, transactiondate: '17/12/2026 10:00 AM' }),
+    bzo({ id: '32', productid: A, transactiondate: '18/12/2026 10:00 AM' }),
+  ];
+  const r = splitDupes(list, '60123000001', mine, now, '', new Set(['31']));
+  assert.deepEqual(r.same.map((o) => o.id), ['32']);
+  assert.deepEqual(splitDupes(list, '60123000001', mine, now, '', new Set(['31', '32'])).same, []);
+});
+
+import { deadBizIds } from './logic.ts';
+test('deadBizIds: a Bizapp id is dead only when every PeningOrder order linked to it is not alive', () => {
+  const rows = [
+    { bizapp_order_id: '41', delivery_status: 'Return' },
+    { bizapp_order_id: '42', delivery_status: 'Cancelled' },
+    { bizapp_order_id: '43', delivery_status: 'Shipped' },
+    { bizapp_order_id: '44', delivery_status: 'Return' },
+    { bizapp_order_id: '44', delivery_status: 'Pending' },
+    { bizapp_order_id: 'LOCK:x', delivery_status: 'Return' },
+    { bizapp_order_id: null, delivery_status: 'Return' },
+  ];
+  assert.deepEqual([...deadBizIds(rows)].sort(), ['41', '42']);
+  assert.deepEqual([...deadBizIds([])], []);
+});

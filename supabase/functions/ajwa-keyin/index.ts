@@ -18,7 +18,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, type Action, type BrandDay, type DailyData } from "./report.ts";
@@ -351,7 +351,18 @@ serve(async (req) => {
           const oldTrk = oldShipped(await doneBy(rk), rk);
           if (oldTrk) { hold(`Bizapp lama #${rk} SUDAH DIPROSES HQ (tracking ${oldTrk}) — order baru TIDAK di-key in (elak 2 parcel); tekan Cancel untuk tulis tracking itu`); continue; }
         }
-        const dd = splitDupes(await doneBy(key), hp, mine, new Date(), rk);
+        const doneList = await doneBy(key);
+        let dd = splitDupes(doneList, hp, mine, new Date(), rk);
+        if (dd.same.length) {
+          // Owner 23/12 "100% follow order PeningOrder": our own Bizapp order whose PeningOrder order is Return /
+          // Cancelled / Rejected is not a duplicate. Unreadable -> keep holding (never guess).
+          const { data: linked, error: dErr } = await admin.from("customer_purchases").select("bizapp_order_id,delivery_status")
+            .eq("owner_user_id", OWNER).in("bizapp_order_id", dd.same.map((o) => String(o.id)));
+          if (!dErr) {
+            const dead = deadBizIds(linked || []);
+            if (dead.size) dd = splitDupes(doneList, hp, mine, new Date(), rk, dead);
+          }
+        }
         if (dd.same.length) {
           const h = dd.same[0];
           hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
