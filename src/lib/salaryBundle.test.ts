@@ -1,7 +1,7 @@
 // Run: node --test src/lib/salaryBundle.test.ts  (fake data only)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyBundleAgg, addBundleOrder, bundleCommission, bundleNettCommission } from './salaryBundle.ts';
+import { emptyBundleAgg, addBundleOrder, bundleCommission, bundleNettCommission, returnPostageRateFor } from './salaryBundle.ts';
 
 // One Ajwa order: RM150, postage RM10, HQ pays the owner 35%, the team gets 30% -> owner margin 5%.
 const order = (over: Partial<Parameters<typeof addBundleOrder>[1]> = {}) =>
@@ -73,4 +73,15 @@ test('a tenant without the rule: a returned COD charges nothing', () => {
   assert.equal(bundleCommission(a, 30), 35);
   assert.equal(a.tax, 17.5);
   assert.equal(a.taxAll, 17.5);
+});
+
+// Owner 2026-12-28: "untuk December dan ke depan" — months already paid must not change.
+test('returnPostageRateFor: the charge starts on the rule\'s first order date', () => {
+  const rule = { rate: 0.5, from: '2026-12-01' };
+  assert.equal(returnPostageRateFor(rule, '2026-11-30'), 0);
+  assert.equal(returnPostageRateFor(rule, '2026-12-01'), 0.5);
+  assert.equal(returnPostageRateFor(rule, '2027-01-15'), 0.5);
+  assert.equal(returnPostageRateFor(rule, '2026-12-01T08:00:00+08:00'), 0.5); // a timestamp: its date part
+  assert.equal(returnPostageRateFor(rule, null), 0);        // no order date: never charged
+  assert.equal(returnPostageRateFor(undefined, '2026-12-05'), 0); // a tenant without the rule
 });

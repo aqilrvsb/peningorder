@@ -59,3 +59,12 @@ export const bundleNettCommission = (a: BundleAgg | undefined, percent: number, 
   const post = (a ? a.postAll : 0) + (add ? add.post : 0);
   return (sales * percent) / 100 - post;
 };
+
+/** A tenant's returned-COD rule: charge `rate` of the postage on orders dated `from` (YYYY-MM-DD) or later. */
+export type ReturnPostageRule = { rate: number; from: string };
+
+/** The rate for one order: 0 before the rule starts, with no order date, or with no rule. */
+export const returnPostageRateFor = (rule: ReturnPostageRule | undefined, dateOrder: string | null | undefined): number => {
+  const d = String(dateOrder || '').slice(0, 10);
+  return rule && d && d >= rule.from ? rule.rate : 0;
+};

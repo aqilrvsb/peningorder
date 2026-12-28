@@ -10,7 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import * as XLSX from 'xlsx';
 import { supabase } from '@/integrations/supabase/client';
 import { NOT_POSPADA_BOOKING, REJECTED } from '@/lib/pospada';
-import { emptyBundleAgg, addBundleOrder, bundleCommission, bundleNettCommission, type BundleAgg } from '@/lib/salaryBundle';
+import { emptyBundleAgg, addBundleOrder, bundleCommission, bundleNettCommission, returnPostageRateFor, type BundleAgg, type ReturnPostageRule } from '@/lib/salaryBundle';
 import { getMalaysiaStartOfMonth, getMalaysiaEndOfMonth, fetchAllRows, formatDMY } from '@/lib/utils';
 import { useTeam } from '@/hooks/useTeam';
 import { useProductFilter } from '@/hooks/useProductFilter';
@@ -164,9 +164,11 @@ const NETT_TAX_HQ: Record<string, { pct: number; sku?: RegExp }[]> = {
 // Tenants (owner account id) whose team is charged part of the postage of a returned COD on bundle-%
 // orders, and how much of it: it comes off the team's commission and goes to the owner's NETT TAX.
 // akhirulnaim's team only, half the postage (owner 2026-12-28: "return sepatutnya cas ... only cas
-// half of postage ... for aqilzace1234 only"). Any other tenant: 0, a returned COD is left out.
-const RETURN_POSTAGE_RATE: Record<string, number> = {
-  '95f2d1be-6608-4456-a721-9c0b6807bc63': 0.5,
+// half of postage ... for aqilzace1234 only"). Any other tenant: no rule, a returned COD is left out.
+// `from`: orders dated December 2026 onwards ("untuk December dan ke depan") — the months already
+// paid keep their figures.
+const RETURN_POSTAGE_RULE: Record<string, ReturnPostageRule> = {
+  '95f2d1be-6608-4456-a721-9c0b6807bc63': { rate: 0.5, from: '2026-12-01' },
 };
 
 // Fixed monthly allowance the brand HQ pays a staff member directly (not the owner). The Commission
@@ -459,7 +461,7 @@ const AccountSalary: React.FC = () => {
   // NETT TAX (owner's own login only): the owner's cut of a bundle-% order = HQ % of its product − team %.
   const nettTaxRules = !isMarketer ? NETT_TAX_HQ[profile?.id || ''] : undefined;
   // The tenant = the owner's own id, or a staff member's parent. Staff must see the same commission.
-  const returnPostageRate = RETURN_POSTAGE_RATE[profile?.parentUserId || profile?.id || ''] || 0;
+  const returnPostageRule = RETURN_POSTAGE_RULE[profile?.parentUserId || profile?.id || ''];
   const ownerMarginPct = (o: any): number => {
     const b = nettTaxRules && o.bundle_id ? psBundles.get(o.bundle_id) : undefined;
     if (!b) return 0;
@@ -517,7 +519,7 @@ const AccountSalary: React.FC = () => {
           collected: isCollected(o),      // Cash (even if returned) + COD Success
           codReturn: isSalaryReturn(o),   // a returned COD: no sale; part of its postage is charged when the tenant says so
           ownerMarginPct: ownerMarginPct(o),
-        }, returnPostageRate);
+        }, returnPostageRateFor(returnPostageRule, o.date_order));
         return;
       }
       const a = ensure(id);
@@ -660,7 +662,7 @@ const AccountSalary: React.FC = () => {
       };
     });
     return rows.sort((x, y) => y.commission - x.commission);
-  }, [productOrders, productSpends, productPospada, withPospada, members, nameByIdstaff, config, isMarketer, teamView, ownIdStaff, productRules, psBundles, psProductNames, collStart, collEnd, nettTaxRules]);
+  }, [productOrders, productSpends, productPospada, withPospada, members, nameByIdstaff, config, isMarketer, teamView, ownIdStaff, productRules, psBundles, psProductNames, collStart, collEnd, nettTaxRules, returnPostageRule]);
 
   const totals = useMemo(() => salaryRows.reduce(
     (acc, r) => ({
