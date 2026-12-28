@@ -10,6 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import * as XLSX from 'xlsx';
 import { supabase } from '@/integrations/supabase/client';
 import { NOT_POSPADA_BOOKING, REJECTED } from '@/lib/pospada';
+import { emptyBundleAgg, addBundleOrder, bundleCommission, bundleNettCommission, type BundleAgg } from '@/lib/salaryBundle';
 import { getMalaysiaStartOfMonth, getMalaysiaEndOfMonth, fetchAllRows, formatDMY } from '@/lib/utils';
 import { useTeam } from '@/hooks/useTeam';
 import { useProductFilter } from '@/hooks/useProductFilter';
@@ -114,7 +115,9 @@ interface ExtraCommission {
   percent: number;
   sales: number;
   basis: number; // Collection of that product's orders
-  postage?: number; // postage of those collected orders (deducted before the %)
+  postage?: number; // postage charged to the team: the collected orders + the returned-COD charge (postageReturn)
+  postageReturn?: number; // the part of `postage` charged on returned COD orders (owner 2026-12-28)
+  returnOrders?: number; // returned COD orders charged
   orders: number;
   commission: number;
 }
@@ -156,6 +159,14 @@ const NETT_TAX_HQ: Record<string, { pct: number; sku?: RegExp }[]> = {
     { sku: /KAUS/i, pct: 30 }, // Al Kaussar (KAUSSAR-n / KAUSAR-n) — postage only
     { pct: 35 },               // Susu Ajwa
   ],
+};
+
+// Tenants (owner account id) whose team is charged part of the postage of a returned COD on bundle-%
+// orders, and how much of it: it comes off the team's commission and goes to the owner's NETT TAX.
+// akhirulnaim's team only, half the postage (owner 2026-12-28: "return sepatutnya cas ... only cas
+// half of postage ... for aqilzace1234 only"). Any other tenant: 0, a returned COD is left out.
+const RETURN_POSTAGE_RATE: Record<string, number> = {
+  '95f2d1be-6608-4456-a721-9c0b6807bc63': 0.5,
 };
 
 // Fixed monthly allowance the brand HQ pays a staff member directly (not the owner). The Commission
@@ -447,6 +458,8 @@ const AccountSalary: React.FC = () => {
   };
   // NETT TAX (owner's own login only): the owner's cut of a bundle-% order = HQ % of its product − team %.
   const nettTaxRules = !isMarketer ? NETT_TAX_HQ[profile?.id || ''] : undefined;
+  // The tenant = the owner's own id, or a staff member's parent. Staff must see the same commission.
+  const returnPostageRate = RETURN_POSTAGE_RATE[profile?.parentUserId || profile?.id || ''] || 0;
   const ownerMarginPct = (o: any): number => {
     const b = nettTaxRules && o.bundle_id ? psBundles.get(o.bundle_id) : undefined;
     if (!b) return 0;
@@ -477,9 +490,9 @@ const AccountSalary: React.FC = () => {
 
     // Orders of a product paid on its own rule skip the PNL calc entirely.
     // tax / taxAll = owner's NETT TAX from the collected orders / from every order counted as a sale.
-    type RuleAgg = { sales: number; ret: number; coll: number; cnt: number; post: number; postAll: number; tax: number; taxAll: number };
-    const ruleAgg: Record<string, RuleAgg[]> = {};
-    const ensureRule = (id: string) => (ruleAgg[id] ||= productRules.map(() => ({ sales: 0, ret: 0, coll: 0, cnt: 0, post: 0, postAll: 0, tax: 0, taxAll: 0 })));
+    // The rules live in src/lib/salaryBundle.ts (tested there).
+    const ruleAgg: Record<string, BundleAgg[]> = {};
+    const ensureRule = (id: string) => (ruleAgg[id] ||= productRules.map(() => emptyBundleAgg()));
 
     // Whole-picture numbers per staff, every order (PNL + bundle %): Total Sales, Return,
     // and COD delivered but not yet collected (same as Finance → Pending COD Collection).
@@ -498,14 +511,13 @@ const AccountSalary: React.FC = () => {
       else if (isPendingCod(o)) ov.pcod += s;
       const ri = ruleOfOrder(o);
       if (ri >= 0) {
-        const ra = ensureRule(id)[ri];
-        const sale = Number(o.total_sale) || 0;
-        ra.sales += sale;
-        if (isSalaryReturn(o)) ra.ret += sale;
-        const pos = Number(o.cost_postage) || 0;
-        const tax = (sale * ownerMarginPct(o)) / 100 + pos;
-        if (!isSalaryReturn(o)) { ra.postAll += pos; ra.taxAll += tax; } // Nett: postage of the orders counted as sales only
-        if (isCollected(o)) { ra.coll += sale; ra.cnt += 1; ra.post += pos; ra.tax += tax; } // Cash (even if returned) + COD Success
+        addBundleOrder(ensureRule(id)[ri], {
+          sale: Number(o.total_sale) || 0,
+          postage: Number(o.cost_postage) || 0,
+          collected: isCollected(o),      // Cash (even if returned) + COD Success
+          codReturn: isSalaryReturn(o),   // a returned COD: no sale; part of its postage is charged when the tenant says so
+          ownerMarginPct: ownerMarginPct(o),
+        }, returnPostageRate);
         return;
       }
       const a = ensure(id);
@@ -565,10 +577,15 @@ const AccountSalary: React.FC = () => {
       const roas = a.spend > 0 ? a.totalSales / a.spend : 0;
       const qualifyOrders = collBasis ? a.cntColl : a.cntNett;
       const extras: ExtraCommission[] = productRules.map((rule, i) => {
-        const ra = ruleAgg[m.idstaff]?.[i] || { sales: 0, ret: 0, coll: 0, cnt: 0, post: 0, postAll: 0 };
+        const ra = ruleAgg[m.idstaff]?.[i] || emptyBundleAgg();
         // Owner 2026-12-04: % × Collection, then minus the full postage of those collected orders
         // (RM10 per order). With HQ paying the owner 35%, NETT TAX = 5% + that postage.
-        return { label: rule.label, percent: rule.percent, sales: ra.sales, basis: ra.coll, postage: ra.post, orders: ra.cnt, commission: (ra.coll * rule.percent) / 100 - ra.post };
+        // Owner 2026-12-28: half the postage of a returned COD is charged too (postReturn).
+        return {
+          label: rule.label, percent: rule.percent, sales: ra.sales, basis: ra.coll, orders: ra.cnt,
+          postage: ra.post + ra.postReturn, postageReturn: ra.postReturn, returnOrders: ra.cntReturn,
+          commission: bundleCommission(ra, rule.percent),
+        };
       });
       const extraCommission = extras.reduce((s, e) => s + e.commission, 0);
       const ov = overall[m.idstaff] || { sales: 0, ret: 0, pcod: 0, coll: 0 };
@@ -615,13 +632,8 @@ const AccountSalary: React.FC = () => {
               - (config.deduct_product ? a.costProduct + (add?.pnlProduct || 0) : 0)
               - (config.deduct_spend ? a.spend : 0);
         const mainN = tierN ? (baseN * tierN.value) / 100 : 0;
-        const extraN = productRules.reduce((s, rule, i) => {
-          const ra = ruleAgg[m.idstaff]?.[i];
-          const ad = add?.rule[i];
-          const sales = (ra ? ra.sales - ra.ret : 0) + (ad ? ad.sales : 0);
-          const post = (ra ? ra.postAll : 0) + (ad ? ad.post : 0);
-          return s + (sales * rule.percent) / 100 - post;
-        }, 0);
+        const extraN = productRules.reduce((s, rule, i) =>
+          s + bundleNettCommission(ruleAgg[m.idstaff]?.[i], rule.percent, add?.rule[i]), 0);
         return mainN + extraN;
       };
       // Side-by-side figure when the basis is Collection (owner 2026-10-25).
@@ -666,6 +678,7 @@ const AccountSalary: React.FC = () => {
       extras: acc.extras.map((v, i) => v + (r.extras?.[i]?.commission || 0)),
       extrasBasis: acc.extrasBasis.map((v, i) => v + (r.extras?.[i]?.basis || 0)),
       extrasPostage: acc.extrasPostage.map((v, i) => v + (r.extras?.[i]?.postage || 0)),
+      extrasPostageReturn: acc.extrasPostageReturn.map((v, i) => v + (r.extras?.[i]?.postageReturn || 0)),
       allSales: acc.allSales + (r.allSales ?? r.totalSales),
       allReturn: acc.allReturn + (r.allReturn ?? r.returnSales),
       pendingCod: acc.pendingCod + (r.pendingCod ?? 0),
@@ -680,7 +693,7 @@ const AccountSalary: React.FC = () => {
       totalSales: 0, nettSales: 0, collection: 0, returnSales: 0, spend: 0, costProduct: 0, postage: 0, base: 0, commission: 0, mainCommission: 0, qualifyOrders: 0,
       allSales: 0, allReturn: 0, pendingCod: 0, allCollection: 0, commissionNett: 0, pospadaSales: 0, commissionCombined: 0,
       nettTax: 0, nettTaxCombined: 0,
-      extras: productRules.map(() => 0), extrasBasis: productRules.map(() => 0), extrasPostage: productRules.map(() => 0),
+      extras: productRules.map(() => 0), extrasBasis: productRules.map(() => 0), extrasPostage: productRules.map(() => 0), extrasPostageReturn: productRules.map(() => 0),
     },
   ), [salaryRows, productRules]);
 
@@ -796,13 +809,13 @@ const AccountSalary: React.FC = () => {
       cell: (r) => (
         <span className="text-emerald-600 dark:text-emerald-400">
           {fmtRM(r.extras?.[i]?.commission || 0)}
-          <span className="block text-[11px] text-muted-foreground">{rule.percent}% × {fmtRM(r.extras?.[i]?.basis || 0)} − pos {fmtRM(r.extras?.[i]?.postage || 0)}</span>
+          <span className="block text-[11px] text-muted-foreground">{rule.percent}% × {fmtRM(r.extras?.[i]?.basis || 0)} − pos {fmtRM(r.extras?.[i]?.postage || 0)}{(r.extras?.[i]?.postageReturn || 0) > 0 ? ` (termasuk return ${fmtRM(r.extras?.[i]?.postageReturn || 0)})` : ''}</span>
         </span>
       ),
       total: (
         <span className="text-emerald-600 dark:text-emerald-400">
           {fmtRM(totals.extras[i] || 0)}
-          <span className="block text-[11px] font-normal text-muted-foreground">{rule.percent}% × {fmtRM(totals.extrasBasis[i] || 0)} − pos {fmtRM(totals.extrasPostage[i] || 0)}</span>
+          <span className="block text-[11px] font-normal text-muted-foreground">{rule.percent}% × {fmtRM(totals.extrasBasis[i] || 0)} − pos {fmtRM(totals.extrasPostage[i] || 0)}{(totals.extrasPostageReturn[i] || 0) > 0 ? ` (termasuk return ${fmtRM(totals.extrasPostageReturn[i] || 0)})` : ''}</span>
         </span>
       ),
     }));
@@ -1003,7 +1016,7 @@ const AccountSalary: React.FC = () => {
       const totalOrders = groups.reduce((s, g) => s + g.orders.length, 0);
       tableHead = `<tr><th class="desc">Bundle</th><th class="amt">Kuantiti</th><th class="amt">Komisyen</th></tr>`;
       rowsHtml = (groups.map((g, i) => `<tr class="clickable" onclick="showG(${i})"><td class="desc"><b>${esc(g.name)}</b>${g.sku ? ` <span style="color:#111827">(${esc(g.sku)})</span>` : ''} <span class="hint">— klik untuk lihat order</span></td><td class="amt">${g.orders.length}</td><td class="amt">${money(g.sum)}</td></tr>`).join('')
-        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × Collection ${money(e.basis)} − Postage ${money(e.postage || 0)} <span class="hint">(Cash + COD Success)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
+        + extras.map((e) => `<tr class="strong"><td class="desc"><b>${esc(e.label)}</b> — ${e.percent}% × Collection ${money(e.basis)} − Postage ${money(e.postage || 0)}${(e.postageReturn || 0) > 0 ? ` (termasuk Return ${money(e.postageReturn || 0)})` : ''} <span class="hint">(Cash + COD Success)</span></td><td class="amt">${e.orders}</td><td class="amt">${money(e.commission)}</td></tr>`).join(''))
         || `<tr><td class="desc" colspan="3" style="color:#9ca3af">Tiada order layak untuk tempoh ini.</td></tr>`;
       summaryRightHtml = `<div class="party" style="text-align:right"><div class="lbl">Ringkasan</div><div>Bil. Order: <b>${totalOrders}</b></div><div>Jumlah Bundle: <b>${groups.length}</b></div></div>`;
       modalHtml = `<div id="ov" class="ov" onclick="if(event.target===this)hideG()"><div class="mdl"><div class="mhead"><span id="mt"></span><button onclick="hideG()">&#10005;</button></div><div class="mbody"><table class="mtab"><thead><tr><th>ID Order</th><th>Tarikh</th><th>Produk</th><th>Nama</th><th>Telefon</th><th>Tracking</th><th class="amt">Komisyen</th></tr></thead><tbody id="mb"></tbody></table></div></div></div>`;
@@ -1026,7 +1039,8 @@ const AccountSalary: React.FC = () => {
       extras.forEach((e) => {
         lines.push({ label: `${e.label} — Collection (Cash + COD Success)`, amount: e.basis, sub: true });
         lines.push({ label: `${e.label} — ${e.percent}% × Collection`, amount: (e.basis * e.percent) / 100 });
-        lines.push({ label: `${e.label} — (−) Kos Postage (${e.orders} order)`, amount: -(e.postage || 0), muted: true });
+        lines.push({ label: `${e.label} — (−) Kos Postage (${e.orders} order)`, amount: -((e.postage || 0) - (e.postageReturn || 0)), muted: true });
+        if ((e.postageReturn || 0) > 0) lines.push({ label: `${e.label} — (−) Separuh Kos Postage order Return (${e.returnOrders || 0} order)`, amount: -(e.postageReturn || 0), muted: true });
         lines.push({ label: `Komisyen ${e.label} — ${e.percent}% × Collection − Postage`, amount: e.commission, strong: true });
       });
       tableHead = `<tr><th class="desc">Keterangan</th><th class="amt">Jumlah</th></tr>`;
