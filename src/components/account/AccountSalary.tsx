@@ -788,13 +788,18 @@ const AccountSalary: React.FC = () => {
     const grossCol: Col = { key: 'gross', label: 'Gross Profit', align: 'right', headClass: 'text-blue-600 dark:text-blue-400', cell: (r) => <span className="text-blue-600 dark:text-blue-400">{fmtRM(r.base)}</span>, total: <span className="text-blue-600 dark:text-blue-400">{fmtRM(totals.base)}</span> };
     const roasCol: Col = { key: 'roas', label: 'ROAS', align: 'right', headClass: 'text-amber-600 dark:text-amber-400', cell: (r) => <span className="text-amber-600 dark:text-amber-400">{r.roas.toFixed(2)}x</span> };
     const pctCol: Col = { key: 'pct', label: 'Comm %', align: 'right', cell: (r) => `${r.commissionPercent}%` };
-    // Collection basis: the same commission on Nett Sales, shown next to it (owner 2026-10-25).
-    const commNettCol: Col = { key: 'commnett', label: 'Commission Nett Sales', align: 'right', headClass: 'text-purple-600 dark:text-purple-400 font-semibold', cell: (r) => <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(r.commissionNett ?? 0)}</span>, total: <span className="font-bold text-purple-600 dark:text-purple-400">{fmtRM(totals.commissionNett)}</span> };
     // Staff with an HQ allowance: the figure = commission + allowance, with both shown underneath
     // (they're paid on different dates, so the commission alone must stay visible — owner 2026-12-04).
     const withAllow = (comm: number, allow: number, label: string) => (allow > 0
       ? <>{fmtRM(comm + allow)}<span className="block text-[11px] font-normal text-muted-foreground">Komisen {fmtRM(comm)}</span><span className="block text-[11px] font-normal text-muted-foreground">+ {label} {fmtRM(allow)}</span></>
       : fmtRM(comm));
+    // Collection basis: the same commission on Nett Sales, shown next to it (owner 2026-10-25).
+    // The HQ allowance is added here too, like the other commission columns (owner 2026-12-28).
+    const commNettCol: Col = {
+      key: 'commnett', label: 'Commission Nett Sales', align: 'right', headClass: 'text-purple-600 dark:text-purple-400 font-semibold',
+      cell: (r) => <span className="font-bold text-purple-600 dark:text-purple-400">{withAllow(r.commissionNett ?? 0, allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>,
+      total: <span className="font-bold text-purple-600 dark:text-purple-400">{withAllow(totals.commissionNett, allowanceTotal, 'Elaun HQ')}</span>,
+    };
     const commissionCol: Col = {
       key: 'commission', label: showNettComm ? 'Commission Collection' : 'Commission', align: 'right', headClass: 'text-primary font-semibold',
       cell: (r) => <span className="font-bold text-primary">{withAllow(r.commission, allowanceOf(r.idStaff), STAFF_ALLOWANCE[r.idStaff]?.label || 'Elaun')}</span>,
