@@ -137,7 +137,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await stopImpersonation();
       return;
     }
-    await supabase.auth.signOut();
+    // 'local' = end THIS device's session only. The default ('global') ends every session of the
+    // account, and teams share one login (e.g. the logistic account): one person logging out left
+    // everyone else on a dead session, where the page still loads but every courier action fails
+    // with "Not authenticated" (owner 2026-12-28).
+    await supabase.auth.signOut({ scope: 'local' });
     setUser(null);
     setSession(null);
   };
