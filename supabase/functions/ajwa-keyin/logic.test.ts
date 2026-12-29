@@ -743,3 +743,17 @@ test('deadBizIds: a Bizapp id is dead only when every PeningOrder order linked t
   assert.deepEqual([...deadBizIds(rows)].sort(), ['41', '42']);
   assert.deepEqual([...deadBizIds([])], []);
 });
+
+// Owner 29/12/2026: a held "possible duplicate" the customer really wants is released by the owner
+// (bizapp_keyin.dupe_ok = true on the un-keyed order); the robot then keys it in.
+import { dupeReleased } from './logic.ts';
+test('dupeReleased: only an explicit owner release counts', () => {
+  assert.equal(dupeReleased({ dupe_ok: true }), true);
+  assert.equal(dupeReleased({ dupe_ok: true, dupe_ok_by: 'owner' }), true);
+  assert.equal(dupeReleased({ dupe_ok: 'true' }), false);
+  assert.equal(dupeReleased({ dupe_ok: false }), false);
+  assert.equal(dupeReleased({ rekey_of: '123' }), false);
+  assert.equal(dupeReleased({}), false);
+  assert.equal(dupeReleased(null), false);
+  assert.equal(dupeReleased(undefined), false);
+});

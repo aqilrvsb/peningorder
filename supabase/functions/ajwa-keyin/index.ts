@@ -18,7 +18,7 @@
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P, dupeReleased } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, type Action, type BrandDay, type DailyData } from "./report.ts";
@@ -301,6 +301,7 @@ serve(async (req) => {
       const rk = rekeyOf(r);
       // A returned order sent again (Logistic > Return > Reprocess): its old order shipped and came back — expected.
       const rkReturn = !!rk && r.bizapp_keyin?.rekey_why === "return";
+      const okDupe = dupeReleased(r.bizapp_keyin); // the owner released this possible duplicate (customer wants it)
       const hold = (why: string, extra: any = {}) => out.held.push({ ...b, why: rk ? `Key in semula (ganti #${rk}): ${why}` : why, ...extra });
       const late = Date.now() - startedAt > (dry ? MAX_MS : KEYIN_START_MS);
       if (late || keyedCount >= MAX_KEYIN) { hold("Ditangguh ke run seterusnya (had masa/bilangan)"); continue; }
@@ -326,7 +327,8 @@ serve(async (req) => {
       if (!tidy.postcode) { hold("Alamat tiada poskod sah (dalam alamat & kolum poskod) — semak"); continue; }
       const mine = { products: plan.products, mix, address };
       const po = poDupes(hp, poKeyed, mine, new Date(), rk);
-      if (po.hold) {
+      if (po.hold && okDupe) out.flags.push({ ...b, why: `Dilepaskan owner walaupun no telefon sama dengan ${po.hold.sale}` });
+      if (po.hold && !okDupe) {
         const h = po.hold;
         hold(`No telefon sama dengan ${h.sale}${h.bizId ? ` #${h.bizId}` : ""} (${h.bundle}) dalam 7 hari — ${h.thisRun && !samePack(mine, h.pack) ? "pek lain, alamat sama" : "pek sama"}: mungkin order berganda`);
         continue;
@@ -363,7 +365,8 @@ serve(async (req) => {
             if (dead.size) dd = splitDupes(doneList, hp, mine, new Date(), rk, dead);
           }
         }
-        if (dd.same.length) {
+        if (dd.same.length && okDupe) out.flags.push({ ...b, why: `Dilepaskan owner walaupun pek sama: ${dd.same[0].createdbypenggunaid} #${dd.same[0].id}` });
+        if (dd.same.length && !okDupe) {
           const h = dd.same[0];
           hold(`Dupe (pek sama): ${h.createdbypenggunaid} ${String(h.transactiondate).slice(0, 10)} ${h.productname} #${h.id}`);
           continue;
@@ -423,7 +426,7 @@ serve(async (req) => {
         ourNew.add(bizId);
         const mk = poKeyed.find((k) => k.thisRun && k.sale === r.id_sale);
         if (mk) mk.bizId = bizId;
-        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}),
+        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}), ...(okDupe ? { dupe_ok: true } : {}),
           ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}),
           // A Return sent again: nothing to watch on the old order (rekey_done), the return kept for the record.
           ...(rkReturn ? { rekey_why: "return", return_trk: r.bizapp_keyin.return_trk, return_date: r.bizapp_keyin.return_date, rekey_done: "RETURN" } : {}) };

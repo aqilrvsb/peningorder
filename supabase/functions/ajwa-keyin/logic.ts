@@ -260,6 +260,13 @@ export function poDupes(phone: string, keyed: PoKeyed[], mine: Pack & { address:
 // Owner 2026-12-07: the Reprocess button on an AJWA order in Logistic → Pending = key it into Bizapp again as a NEW
 // order, with no duplicate checks. ajwa-cancel releases the order (releaseForRekey: bizapp_order_id cleared, the
 // old Bizapp id kept in bizapp_keyin.rekey_of) and runs ajwa-keyin?only=<order> at once.
+// Owner 29/12/2026: an order held as a possible duplicate (same customer and pack within 7 days, ours or another
+// agent's) is keyed in once the owner releases it: bizapp_keyin.dupe_ok = true on the un-keyed order. The safety
+// holds stay (already pending in Bizapp, an old order that shipped, an unclear save).
+export function dupeReleased(keyin: { dupe_ok?: unknown } | null | undefined): boolean {
+  return keyin?.dupe_ok === true;
+}
+
 export function rekeyOf(r: { bizapp_order_id?: string | null; bizapp_keyin?: { rekey_of?: unknown } | null }): string {
   if (r.bizapp_order_id) return '';
   const v = r.bizapp_keyin?.rekey_of;
