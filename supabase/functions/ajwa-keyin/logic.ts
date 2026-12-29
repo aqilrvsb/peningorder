@@ -474,7 +474,9 @@ export function bzCompare(rows: BzDoneRow[], orders: PoTrk[], ignore: string[], 
   for (const r of rows) {
     const t = String(r.trackingno || '').trim();
     if (r.createdbypenggunaid !== OWN_AGENT || !/^63\d{10}$/.test(t) || skip.has(t)) continue;
-    const hit = orders.find((o) => o.trk === t || o.returnTrk === t);
+    // By tracking, else by Bizapp id: HQ may give the tracking after the run looked for it (29/12), and an AWB that
+    // changed is already in `changed` above.
+    const hit = orders.find((o) => o.trk === t || o.returnTrk === t) || orders.find((o) => !!o.bizId && o.bizId === String(r.id));
     if (hit && LIVE.has(hit.status)) continue;
     const status = String(r.laststatusjntdelivery || '').trim();
     if (/^(Delivered|Returned)/i.test(status) && nowMs - bzDate(r.transactiondate) > 14 * 864e5) continue;

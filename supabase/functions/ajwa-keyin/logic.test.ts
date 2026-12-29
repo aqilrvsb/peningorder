@@ -853,3 +853,17 @@ test('bzCarry: no previous run -> this run as it is', () => {
   const now = { changed: [], orphans: [] };
   assert.deepEqual(bzCarry(null, now, [], new Set<string>(), []), { changed: [], orphans: [], carried: 0 });
 });
+
+test('bzCompare #6: a parcel whose Bizapp order belongs to a live order is not an orphan, even before its tracking is written', () => {
+  // HQ gave the tracking after this run looked for it (or the run had no time): the order has the Bizapp id, no tracking yet.
+  const waiting = bzCompare([row({ id: '151000009', trackingno: '632200000009' })], [po({ sale: 'ON-9', trk: '', bizId: '151000009' })], [], NOW);
+  assert.deepEqual(waiting.orphans, []);
+  // AWB changed: reported once as changed, not again as an orphan.
+  const moved = bzCompare([row({ trackingno: '632200000099' })], [po({})], [], NOW);
+  assert.equal(moved.changed.length, 1);
+  assert.deepEqual(moved.orphans, []);
+  // The order was cancelled in PeningOrder but HQ shipped it: still listed, with the order named.
+  const dead = bzCompare([row({ id: '151000009', trackingno: '632200000009' })], [po({ sale: 'ON-9', trk: '', bizId: '151000009', status: 'Cancelled' })], [], NOW);
+  assert.equal(dead.orphans.length, 1);
+  assert.equal(dead.orphans[0].po, 'ON-9 Cancelled');
+});
