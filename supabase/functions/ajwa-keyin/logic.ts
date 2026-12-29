@@ -482,3 +482,47 @@ export function bzCompare(rows: BzDoneRow[], orders: PoTrk[], ignore: string[], 
   }
   return { changed, orphans };
 }
+
+// ---- 29/12/2026: the bulk check reads a part per run ------------------------------------------------
+// Since Bizapp's 23/12 change one read of the whole "6322" range (1,300+ rows of every agent) takes ~50 s and
+// times out. The done list is read by 6-digit J&T prefix instead (~50 rows, ~3 s each), as many as the run has
+// time left for, and what a run could not read is carried over from the last run.
+const pre6 = (t: string) => (/^63\d{10}$/.test(String(t || '').trim()) ? String(t).trim().slice(0, 6) : '');
+// Prefixes worth reading: orders still moving, orders of the last days (sinceYmd), parcels already listed as
+// orphans. Order: the newest four, the next two after the newest (a new range starts there before PeningOrder
+// has any tracking in it), then the rest — those the last run did not read first.
+export function bulkPrefixes(orders: { status: string; trk: string; date: string }[], carryTrks: string[], lastRead: string[], sinceYmd: string): { list: string[]; known: string[] } {
+  const known = new Set<string>(), want = new Set<string>();
+  for (const o of orders) {
+    const p = pre6(o.trk);
+    if (!p) continue;
+    known.add(p);
+    if (o.status === 'Pending' || o.status === 'Shipped' || String(o.date || '') >= sinceYmd) want.add(p);
+  }
+  for (const t of carryTrks) { const p = pre6(t); if (p) want.add(p); }
+  if (!known.size) return { list: [], known: [] };
+  const desc = [...want].sort().reverse();
+  const top = Number([...known].sort().pop());
+  const head = desc.slice(0, 4), rest = desc.slice(4);
+  const last = new Set(lastRead);
+  const list = [...head, String(top + 1), String(top + 2), ...rest.filter((p) => !last.has(p)), ...rest.filter((p) => last.has(p))];
+  return { list: [...new Set(list)], known: [...known] };
+}
+// Orders still moving whose prefix was read but whose Bizapp order was not among the rows: its tracking there is no
+// longer the one PeningOrder has (CBS, or another AWB) — looked up one by one by Bizapp id, a few per run.
+export function bulkMissing(orders: PoTrk[], read: string[], seenBiz: Set<string>, max: number): string[] {
+  const got = new Set(read);
+  return orders.filter((o) => (o.status === 'Pending' || o.status === 'Shipped') && o.bizId && got.has(pre6(o.trk)) && !seenBiz.has(o.bizId))
+    .map((o) => o.bizId).slice(0, max);
+}
+type BzFound = ReturnType<typeof bzCompare>;
+// This run's findings plus the last run's for what this run did not read: an orphan whose prefix was not read (and
+// that no live order carries now), a changed order whose Bizapp row was not seen (and that is still moving).
+export function bzCarry(prev: { changed?: BzFound['changed']; orphans?: BzFound['orphans'] } | null, now: BzFound, read: string[], seenBiz: Set<string>, orders: PoTrk[]): BzFound & { carried: number } {
+  const got = new Set(read);
+  const keepC = (prev?.changed || []).filter((c) => !seenBiz.has(String(c.bizId)) && !now.changed.some((n) => n.sale === c.sale) &&
+    orders.some((o) => o.sale === c.sale && o.trk === c.trk && o.bizId === c.bizId && (o.status === 'Pending' || o.status === 'Shipped')));
+  const keepO = (prev?.orphans || []).filter((x) => !got.has(pre6(x.trk)) && !now.orphans.some((n) => n.trk === x.trk) &&
+    !orders.some((o) => (o.trk === x.trk || o.returnTrk === x.trk) && LIVE.has(o.status)));
+  return { changed: [...now.changed, ...keepC], orphans: [...now.orphans, ...keepO], carried: keepC.length + keepO.length };
+}

@@ -797,3 +797,59 @@ test('readBack: a field Bizapp did not send is unseen, never a difference', () =
 test('readBack: no AWB note wanted and none stored is ok', () => {
   assert.equal(readBack(rbRow({ noteonawb: '' }), { ...RB_WANT, note: '' }).ok, true);
 });
+
+// ---- 29/12: the bulk check reads Bizapp by 6-digit J&T prefix, a part per run (the 4-digit read now times out) ----
+import { bulkPrefixes, bulkMissing, bzCarry } from './logic.ts';
+const bo = (trk: string, status = 'Success', date = '2026-12-01') => ({ status, trk, date });
+
+test('bulkPrefixes: moving orders, the last days and known orphans; newest first, then the next two prefixes', () => {
+  const orders = [bo('632245000001', 'Shipped', '2026-12-28'), bo('632244000001', 'Success', '2026-12-27'), bo('632243000001', 'Success', '2026-12-26'),
+    bo('632242000001', 'Success', '2026-12-25'), bo('632241000001', 'Success', '2026-12-24'), bo('632240000001', 'Success', '2026-12-23'),
+    bo('632229000001', 'Shipped', '2026-12-05'), // old but still moving
+    bo('632220000001', 'Success', '2026-12-02'), // old and final: not read
+    bo('', 'Pending', '2026-12-29'), bo('NV123', 'Shipped', '2026-12-29')];
+  const r = bulkPrefixes(orders, ['632210999999'], [], '2026-12-15');
+  assert.deepEqual(r.list, ['632245', '632244', '632243', '632242', '632246', '632247', '632241', '632240', '632229', '632210']);
+  assert.deepEqual(r.known.sort(), ['632220', '632229', '632240', '632241', '632242', '632243', '632244', '632245']);
+});
+
+test('bulkPrefixes: after the newest four, prefixes the last run did not read come first', () => {
+  const orders = ['632245', '632244', '632243', '632242', '632241', '632240', '632239'].map((p) => bo(`${p}000001`, 'Shipped', '2026-12-28'));
+  const r = bulkPrefixes(orders, [], ['632245', '632244', '632243', '632242', '632241', '632240'], '2026-12-15');
+  assert.deepEqual(r.list, ['632245', '632244', '632243', '632242', '632246', '632247', '632239', '632241', '632240']);
+});
+
+test('bulkPrefixes: no J&T tracking at all -> nothing to read', () => {
+  assert.deepEqual(bulkPrefixes([bo('', 'Pending')], [], [], '2026-12-15'), { list: [], known: [] });
+});
+
+test('bulkMissing: a moving order whose prefix was read but whose Bizapp order was not among the rows is looked up by id', () => {
+  const orders = [po({ sale: 'ON-1', trk: '632245000001', bizId: '1' }), po({ sale: 'ON-2', trk: '632245000002', bizId: '2' }),
+    po({ sale: 'ON-3', trk: '632240000003', bizId: '3' }), // its prefix was not read this run
+    po({ sale: 'ON-4', trk: '632245000004', bizId: '4', status: 'Success' }), po({ sale: 'ON-5', trk: '632245000005', bizId: '' })];
+  assert.deepEqual(bulkMissing(orders, ['632245'], new Set(['1']), 5), ['2']);
+  assert.deepEqual(bulkMissing(orders, ['632245', '632240'], new Set<string>(), 2), ['1', '2'], 'capped');
+});
+
+test('bzCarry: findings of prefixes not read this run are kept from the last run; re-read ones are replaced', () => {
+  const orders = [po({ sale: 'ON-1', trk: '632240000001', bizId: '1' }), po({ sale: 'ON-2', trk: '632245000002', bizId: '2' }),
+    po({ sale: 'ON-9', trk: '632230000009', bizId: '9', status: 'Success' })];
+  const prev = {
+    changed: [{ sale: 'ON-1', nama: 'A', staff: 'S', trk: '632240000001', bizId: '1', why: 'lama' }, // not seen this run -> kept
+      { sale: 'ON-2', nama: 'B', staff: 'S', trk: '632245000002', bizId: '2', why: 'lama' }, // seen this run and fine now -> dropped
+      { sale: 'ON-9', nama: 'C', staff: 'S', trk: '632230000009', bizId: '9', why: 'lama' }], // order no longer moving -> dropped
+    orphans: [{ trk: '632239000007', bizId: '7', date: '20/12/2026', status: '', po: '' }, // prefix not read -> kept
+      { trk: '632245000008', bizId: '8', date: '28/12/2026', status: '', po: '' }, // prefix read, not found again -> dropped
+      { trk: '632230000009', bizId: '9', date: '10/12/2026', status: '', po: '' }], // a live order carries it now -> dropped
+  };
+  const now = { changed: [], orphans: [{ trk: '632245000010', bizId: '10', date: '29/12/2026', status: '', po: '' }] };
+  const r = bzCarry(prev, now, ['632245'], new Set(['2']), orders);
+  assert.deepEqual(r.changed.map((c) => c.sale), ['ON-1']);
+  assert.deepEqual(r.orphans.map((o) => o.trk), ['632245000010', '632239000007']);
+  assert.equal(r.carried, 2);
+});
+
+test('bzCarry: no previous run -> this run as it is', () => {
+  const now = { changed: [], orphans: [] };
+  assert.deepEqual(bzCarry(null, now, [], new Set<string>(), []), { changed: [], orphans: [], carried: 0 });
+});

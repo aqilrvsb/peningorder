@@ -20,7 +20,7 @@
 // A run that cannot work at all (login refused, a list Bizapp will not give) is WhatsApped to the owner at once.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P, dupeReleased, readBack } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, bulkPrefixes, bulkMissing, bzCarry, OWN_AGENT, PID, P, dupeReleased, readBack } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
 import type { Gaz, PoKeyed, RbDiff } from "./logic.ts";
 import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, runFailAlert, type Action, type BrandDay, type DailyData } from "./report.ts";
@@ -32,6 +32,8 @@ const ORPHAN_IGNORE = ["632211665230"];
 const MAX_MS = 120_000; // stop starting new checks after this (cron timeout 150 s)
 const KEYIN_START_MS = 75_000; // a live save + lookup can take ~60 s: never start one later than this
 const MAX_KEYIN = 20; // per run, safety cap
+const BULK_END_MS = 112_000; // the bulk check (after the key-ins) reads Bizapp until here
+const BULK_DAYS = 14; // ...for orders of this many days, plus every order still moving
 const LABEL: Record<string, string> = {
   [P.A]: "(P.RAMADAN)(COMBO A)", [P.C]: "(P.RAMADAN)(COMBO C)", [P.D]: "(P.RAMADAN)(COMBO D)",
   [P.F]: "(P.RAMADAN)(COMBO F)", [P.K2]: "(AT-K2) SK AJWA TALBINAH 2 KOTAK", [P.K2C]: "(AT-K2-COCO)",
@@ -152,6 +154,14 @@ serve(async (req) => {
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).in("delivery_status", ["Pending", "Shipped"])
       .or("bizapp_order_id.not.is.null,seos.ilike.Dah key in Bizapp*").limit(1000);
     if (kErr) throw kErr;
+    // 29/12: Bizapp's own pending list, read once. An order still in it has no tracking yet, so it needs no lookup
+    // (one lookup per waiting order took most of the run and left little time to key in). If the list cannot be
+    // read here, every order is looked up as before; the key-in step below reads it again and stops if it fails.
+    let pendEarly: any[] | null = null;
+    if (!only && (keyedRows || []).some((r: any) => !String(r.tracking_number || "").trim())) {
+      try { pendEarly = await pendingList(); } catch { pendEarly = null; }
+    }
+    const stillPending = new Set((pendEarly || []).map((x: any) => String(x.id)));
     for (const r of keyedRows || []) {
       if (String(r.tracking_number || "").trim()) continue;
       if (String(r.bizapp_order_id || "").startsWith("LOCK:")) continue; // reported, with its reason, by the lock list below
@@ -159,6 +169,10 @@ serve(async (req) => {
       if (!bizId || Date.now() - startedAt > MAX_MS) continue;
       const k = r.bizapp_keyin || {};
       if (k.cancel?.done_at) continue; // HQ already cancelled this Bizapp order (CBS) — nothing to track
+      if (stillPending.has(bizId)) { // HQ has not processed it yet
+        if (k.cancel?.biz === bizId) out.oldBz.push({ ...brief(r), bizId, why: `Cancel #${bizId} dihantar ${dmy(k.cancel.at)} — HQ belum batalkan` });
+        continue;
+      }
       try {
         const hit = (await doneBy(bizId)).find((x) => String(x.id) === bizId);
         // CBS = HQ cancelled it (Susu Ajwa). Recorded once and reported for the owner's decision — never the
@@ -224,33 +238,6 @@ serve(async (req) => {
       } catch (e) { out.errors.push(`Ganti ${r.id_sale}: ${err(e)}`); }
     }
 
-    // Susu Ajwa 07/12 #5/#6/#12: the Bizapp done list in bulk (one call per J&T prefix of the last 30 days' orders)
-    // against every AJWA order — AWB changed / CBS after the tracking was written, and USERAJWA parcels no live
-    // order carries. Flag only (23:20 report reads the latest run's bzCheck); nothing is written.
-    if (!only && Date.now() - startedAt < MAX_MS - 40_000) {
-      try {
-        const po: any[] = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await admin.from("customer_purchases")
-            .select("id_sale,name_customer,marketer_id_staff,delivery_status,tracking_number,bizapp_order_id,seos,bizapp_keyin,date_order")
-            .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).order("id_sale").range(from, from + 999);
-          if (error) throw error;
-          po.push(...(data || []));
-          if (!data || data.length < 1000) break;
-        }
-        const orders = po.map((r) => ({ ...brief(r), status: String(r.delivery_status || ""), trk: String(r.tracking_number || "").trim(),
-          bizId: /^\d+$/.test(r.bizapp_order_id || "") ? r.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(r.seos || "") || [])[1] || ""),
-          returnTrk: String(r.bizapp_keyin?.return_trk || "").trim() }));
-        const since30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
-        const prefixes = [...new Set(po.filter((r) => String(r.date_order || "") >= since30 && /^63\d{10}$/.test(String(r.tracking_number || "").trim()))
-          .map((r) => String(r.tracking_number).trim().slice(0, 4)))];
-        const rows: any[] = [];
-        for (const p of prefixes.length ? prefixes : ["6322"]) rows.push(...await doneBy(p));
-        const ignore = [...ORPHAN_IGNORE, ...(Array.isArray(conf.orphan_ignore) ? conf.orphan_ignore.map(String) : [])];
-        out.bzCheck = { ...bzCompare(rows, orders, ignore, Date.now()), rows: rows.length, prefixes };
-      } catch (e) { out.errors.push(`Semak Bizapp pukal: ${err(e)}`); }
-    }
-
     // Mix/price/payment changed after the robot keyed it (top of the report) — reported once per change.
     // Not for an order the owner already cancelled in Bizapp (Cancel button): that change is the reason.
     for (const r of keyedRows || []) {
@@ -300,7 +287,7 @@ serve(async (req) => {
     stage = "jadual poskod";
     const gaz = await loadGaz(admin);
     stage = "senarai pending Bizapp";
-    let pend = await pendingList();
+    let pend = pendEarly || await pendingList();
     stage = "key-in";
     const info = new Map<string, { agent: number; weight: number; ok: boolean; name: string }>();
     const productInfo = async (id: string) => {
@@ -482,6 +469,64 @@ serve(async (req) => {
     const { data: locks } = only ? { data: [] as any[] } : await admin.from("customer_purchases").select("id_sale,name_customer,marketer_id_staff,bizapp_order_id")
       .eq("owner_user_id", OWNER).like("bizapp_order_id", "LOCK:%").limit(50);
     for (const l of locks || []) if (!out.locked.some((x: any) => x.sale === l.id_sale)) out.locked.push({ ...brief(l), why: `Mungkin SUDAH di-key in (${l.bizapp_order_id}) — semak Bizapp ikut no telefon SEBELUM key in manual` });
+
+    // Susu Ajwa 07/12 #5/#6/#12: the Bizapp done list against every AJWA order — AWB changed / CBS after the tracking
+    // was written, and USERAJWA parcels no live order carries. Flag only (the daily report reads the latest bzCheck);
+    // nothing is written. 29/12: after the key-ins (they come first), read by 6-digit J&T prefix for as long as the
+    // run has time; what was not read is carried over from the last run (logic.ts bulkPrefixes / bzCarry).
+    if (!only) {
+      stage = "semak pukal";
+      try {
+        const po: any[] = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await admin.from("customer_purchases")
+            .select("id_sale,name_customer,marketer_id_staff,delivery_status,tracking_number,bizapp_order_id,seos,bizapp_keyin,date_order")
+            .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).order("id_sale").range(from, from + 999);
+          if (error) throw error;
+          po.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        const orders = po.map((r) => ({ ...brief(r), status: String(r.delivery_status || ""), trk: String(r.tracking_number || "").trim(),
+          bizId: /^\d+$/.test(r.bizapp_order_id || "") ? r.bizapp_order_id : ((/Dah key in Bizapp #(\d+)/.exec(r.seos || "") || [])[1] || ""),
+          returnTrk: String(r.bizapp_keyin?.return_trk || "").trim() }));
+        const { data: prevRun } = await admin.from("ops_automation_log").select("summary").eq("job", "ajwa-keyin").eq("dry", false)
+          .not("summary->>bzCheck", "is", null).order("created_at", { ascending: false }).limit(1).maybeSingle();
+        const prev = prevRun?.summary?.bzCheck || null;
+        const since = new Date(Date.now() + 8 * 3600_000 - BULK_DAYS * 864e5).toISOString().slice(0, 10);
+        const { list, known } = bulkPrefixes(po.map((r, i) => ({ status: orders[i].status, trk: orders[i].trk, date: String(r.date_order || "") })),
+          (prev?.orphans || []).map((x: any) => String(x?.trk || "")), Array.isArray(prev?.prefixes) ? prev.prefixes.map(String) : [], since);
+        const inPo = new Set(known);
+        const end = startedAt + BULK_END_MS;
+        const byId = new Map<string, any>();
+        const read: string[] = [], failed: string[] = [], skipped: string[] = [];
+        let bad = 0; // two failed reads in a row: Bizapp is not answering, stop for this run
+        for (const pfx of list) {
+          const left = end - Date.now();
+          if (left < 6_000 || bad >= 2) { skipped.push(pfx); continue; }
+          try {
+            const rows = await doneBy(pfx, Math.min(30_000, left));
+            // An empty list for a range PeningOrder has parcels in is a failed read, never "no parcels" (Susu Ajwa 29/12).
+            if (!rows.length && inPo.has(pfx)) { failed.push(pfx); bad++; continue; }
+            for (const x of rows) byId.set(String(x.id), x);
+            read.push(pfx); bad = 0;
+          } catch { failed.push(pfx); bad++; }
+        }
+        let looked = 0;
+        for (const id of bulkMissing(orders, read, new Set(byId.keys()), 8)) {
+          const left = end - Date.now();
+          if (left < 6_000 || bad >= 2) break;
+          try {
+            const hit = (await doneBy(id, Math.min(30_000, left))).find((x) => String(x.id) === id);
+            if (hit) byId.set(id, hit);
+            looked++;
+          } catch { bad++; }
+        }
+        const ignore = [...ORPHAN_IGNORE, ...(Array.isArray(conf.orphan_ignore) ? conf.orphan_ignore.map(String) : [])];
+        const rows = [...byId.values()];
+        out.bzCheck = { ...bzCarry(prev, bzCompare(rows, orders, ignore, Date.now()), read, new Set(byId.keys()), orders), rows: rows.length, prefixes: read, skipped, failed, looked };
+        if (failed.length) out.errors.push(`Semak Bizapp pukal: ${failed.length} julat tracking gagal dibaca (${failed.slice(0, 4).join(", ")})`);
+      } catch (e) { out.errors.push(`Semak Bizapp pukal: ${err(e)}`); }
+    }
 
   } catch (e) {
     out.errors.push(err(e));
@@ -684,8 +729,11 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   const { data: aLast } = await admin.from("ops_automation_log").select("created_at,summary").eq("job", "ajwa-keyin").eq("dry", false)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   d.holds = aLast?.summary?.held || [];
-  d.bzChanged = aLast?.summary?.bzCheck?.changed || [];
-  d.orphans = aLast?.summary?.bzCheck?.orphans || [];
+  // The latest bulk check there is: a run Bizapp stopped has none, and its findings must not vanish from the report.
+  const { data: bzLast } = await admin.from("ops_automation_log").select("summary").eq("job", "ajwa-keyin").eq("dry", false)
+    .not("summary->>bzCheck", "is", null).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  d.bzChanged = bzLast?.summary?.bzCheck?.changed || [];
+  d.orphans = bzLast?.summary?.bzCheck?.orphans || [];
   d.locked = aLast?.summary?.locked || [];
   // Cancelled / replaced Bizapp orders: one-time events (HQ cancelled, old order shipped anyway) from every run
   // since the last daily; "still waiting for HQ" only from the latest run (it may have been cancelled since).

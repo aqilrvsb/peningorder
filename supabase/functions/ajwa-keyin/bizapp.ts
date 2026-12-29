@@ -117,7 +117,7 @@ export function asList(api: string, v: any): any[] {
 
 export type BzSession = {
   TOKEN: string; TOKEN2: string;
-  doneBy: (keyword: string) => Promise<any[]>;
+  doneBy: (keyword: string, timeoutMs?: number) => Promise<any[]>;
   pendingList: () => Promise<any[]>;
 };
 
@@ -135,7 +135,7 @@ export async function bzLogin(cred: { username?: string; password?: string; api_
   const TOKEN = String(L.MYTOKEN), TOKEN2 = String(L.MYTOKEN2 || "");
   return {
     TOKEN, TOKEN2,
-    doneBy: async (keyword: string) => asList("DONE", await bz("TRACK_LIST_DONETRACKINGNO_BYKEYWORD", { DOMAIN: "", pid: PID, keyword, TOKEN })),
+    doneBy: async (keyword: string, timeoutMs = 30_000) => asList("DONE", await bz("TRACK_LIST_DONETRACKINGNO_BYKEYWORD", { DOMAIN: "", pid: PID, keyword, TOKEN }, timeoutMs)),
     pendingList: async () => asList("PENDING", await bz("TRACK_LIST_PENDINGTRACKINGNO_1000RECORDS", { DOMAIN: "", pid: PID, tahuntahun: "", jenissort: "", keyword: "", TOKEN, TOKEN2 })),
   };
 }
