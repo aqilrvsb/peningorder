@@ -187,11 +187,22 @@ export function buildDaily(d: DailyData): string {
 const rmP = (n: number) => { const v = Number(n) || 0; return `RM${Number.isInteger(v) ? v : v.toFixed(2)}`; };
 const staffOf = (names: Record<string, string>, staff: string) => names[staff] || staff || '-';
 
-export function keyedMessage(keyed: (Who & { combo: string; price: number; jenis: string; bizId: string; rekeyOf?: string })[], names: Record<string, string>): string | null {
+export function keyedMessage(keyed: (Who & { combo: string; price: number; jenis: string; bizId: string; rekeyOf?: string; check?: string })[], names: Record<string, string>): string | null {
   if (!keyed.length) return null;
   return [`✅ AJWA siap key-in Bizapp (${keyed.length} order)`,
     ...keyed.map((k) => `${k.sale} ${k.nama} (${staffOf(names, k.staff)}) — ${k.combo} — ${rmP(k.price)} ${k.jenis} — #${k.bizId}` +
-      (k.rekeyOf ? ` — key in semula (ganti #${k.rekeyOf})` : ''))].join('\n');
+      (k.rekeyOf ? ` — key in semula (ganti #${k.rekeyOf})` : '') + (k.check ? ` — ⚠️ semak Bizapp: ${k.check}` : ''))].join('\n');
+}
+
+// Owner 29/12: a run that could not work at all (Bizapp login refused, a list Bizapp would not give) is WhatsApped
+// at once — from 26/12 to 29/12 no order was keyed and the only sign was "Ralat automation" in the daily summary.
+export function runFailAlert(o: { at: string; stage: string; why: string; waiting: number | null; streak: number }): string {
+  const L = [`🚨 *Robot AJWA gagal* ${o.at}`,
+    o.stage === 'login' ? `Tak boleh login Bizapp: ${o.why}` : `Run terhenti (${o.stage}): ${o.why}`,
+    o.waiting === null ? 'Tiada order di-key in pada run ini.' : o.waiting > 0 ? `Tiada order di-key in pada run ini — ${o.waiting} order menunggu key-in.` : 'Tiada order menunggu key-in buat masa ini.'];
+  if (o.streak > 1) L.push(`Sudah gagal ${o.streak} run berturut-turut.`);
+  L.push('Run seterusnya cuba semula sendiri. Kalau mesej ini berulang, Bizapp perlu disemak.');
+  return L.join('\n');
 }
 
 // Owner-only decisions (mix/price changed after key-in, unclear saves, holds incl. GANTI, flags) and errors.

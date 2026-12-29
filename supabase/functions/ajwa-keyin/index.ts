@@ -16,12 +16,14 @@
 // Auth: header x-cron-secret = platform_secrets.cron_secret. ?dry=1 = no saves, no DB writes.
 // Live only when platform_secrets.ajwa_kaussar_automation.ajwa_live = true.
 // ?verify=1 + body {since,offset,limit} compares our form with past Bizapp key-ins (read-only, masked).
+// ?probe=1 + body {calls:[{api,body}]} shows what Bizapp's list calls answer: timings, counts, field names only.
+// A run that cannot work at all (login refused, a list Bizapp will not give) is WhatsApped to the owner at once.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P, dupeReleased } from "./logic.ts";
+import { parseMix, planCombo, tierOk, bzName, bzPhone, phoneKey, tidyAddress, makeGaz, saveForm, splitDupes, deadBizIds, poDupes, samePack, notaMix, a5Track, a5Patch, bzTime, bzProducts, rekeyOf, keyChange, bzOrderState, pendHit, oldShipped, bzCompare, OWN_AGENT, PID, P, dupeReleased, readBack } from "./logic.ts";
 import { bz, bzLogin, sendWa } from "./bizapp.ts";
-import type { Gaz, PoKeyed } from "./logic.ts";
-import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, type Action, type BrandDay, type DailyData } from "./report.ts";
+import type { Gaz, PoKeyed, RbDiff } from "./logic.ts";
+import { ajwaSeos, fresh, remitBatches, buildDaily, keyedMessage, ajwaAlert, jntStale, stuckWhy, brandDay, buildSummary, actionItems, runFailAlert, type Action, type BrandDay, type DailyData } from "./report.ts";
 
 const OWNER = "95f2d1be-6608-4456-a721-9c0b6807bc63";
 // Orphan USERAJWA parcels already known (Susu Ajwa 07/12): ON-00002892's old wrong-COD parcel, Returned 24/11.
@@ -62,6 +64,10 @@ async function loadGaz(admin: any): Promise<Gaz> {
 // AWB note: the runbook mix note, then any delivery instruction moved out of the address (Susu Ajwa (d)).
 const awbNote = (mixNote: string, instr: string) => [mixNote, instr].filter(Boolean).join(" - ");
 // GANTI = a replacement for a parcel that went wrong (nota_staff "GANTI 63xxxxxxxxxx"). Owner decides (Susu Ajwa (e)).
+// A difference found by the read-back, for the owner (product ids shown by their combo name).
+const prodNames = (ids?: string) => String(ids || "").split(",").filter(Boolean).map((i) => SHORT[i] || i).join(" + ") || "tiada";
+const rbText = (d: RbDiff) => d.field === "harga" ? `harga RM${d.got} (order RM${d.want})` : d.field === "jenis" ? `jenis ${d.got || "-"} (order ${d.want})`
+  : d.field === "produk" ? `produk ${prodNames(d.got)} (order ${prodNames(d.want)})` : d.field === "nota" ? `nota AWB "${d.got}" (order "${d.want}")` : `${d.field} lain`;
 const ganti = (nota: string) => { const m = /GANTI/i.test(nota) ? /\b(63\d{10})\b/.exec(nota) : null; return m ? m[1] : ""; };
 
 serve(async (req) => {
@@ -90,6 +96,8 @@ serve(async (req) => {
     oldBz: [] as any[], bzCheck: null as any }; // Bizapp orders the owner cancelled / replaced (Cancel button, re-key): HQ status
   let report = "";
   let bundleIds: string[] = [];
+  let stage = "persediaan"; // where a run-stopping error happened (owner alert)
+  let fatal: { stage: string; why: string } | null = null;
   try {
     const { data: bundles, error: bErr } = await admin.from("logistic_bundles").select("id,name")
       .eq("owner_user_id", OWNER).ilike("name", "%ajwa%"); // every AJWA bundle (Susu Ajwa 3b), skip_courier or not
@@ -125,7 +133,14 @@ serve(async (req) => {
     }
 
     // Login once per run (the token changes on every login).
-    const { TOKEN, doneBy, pendingList } = await bzLogin(cred);
+    stage = "login";
+    const { TOKEN, TOKEN2, doneBy, pendingList } = await bzLogin(cred);
+    stage = "semak tracking";
+
+    if (url.searchParams.get("probe") === "1") {
+      const body = await req.json().catch(() => ({}));
+      return json(200, await probe(body || {}, TOKEN, TOKEN2, startedAt));
+    }
 
     if (url.searchParams.get("verify") === "1") {
       const body = await req.json().catch(() => ({}));
@@ -250,6 +265,7 @@ serve(async (req) => {
     }
 
     // ---- A2-A4: key in pending orders ----------------------------------------------------
+    stage = "senarai order";
     let cq = admin.from("customer_purchases").select(COLS)
       .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).eq("delivery_status", "Pending")
       .is("pospada_date", null).is("bizapp_order_id", null);
@@ -281,8 +297,11 @@ serve(async (req) => {
     let stopLive = ""; // set after an unclear save: Bizapp is misbehaving, no more live saves this run (final review #3)
 
     // Address tidy needs the postcode table; without it nothing is keyed this run (A5 above still ran).
+    stage = "jadual poskod";
     const gaz = await loadGaz(admin);
+    stage = "senarai pending Bizapp";
     let pend = await pendingList();
+    stage = "key-in";
     const info = new Map<string, { agent: number; weight: number; ok: boolean; name: string }>();
     const productInfo = async (id: string) => {
       if (!info.has(id)) {
@@ -406,16 +425,17 @@ serve(async (req) => {
 
         // Find the new order: our pending list by phone + name (exact), else today's done list.
         let bizId = "";
+        let stored: any = null; // the new order as Bizapp lists it (read-back)
         for (let t = 0; t < 3 && !bizId; t++) {
           await sleep(t === 0 ? 2500 : 5000);
           pend = await pendingList();
           const mine = pend.filter((x) => !before.has(String(x.id)) && String(x.id) !== rk && String(x.hpno || "").replace(/\D/g, "").endsWith(key) && bzName(x.customername) === name);
-          if (mine.length === 1) bizId = String(mine[0].id);
+          if (mine.length === 1) { bizId = String(mine[0].id); stored = mine[0]; }
           if (!bizId) {
             const today = todayDmy();
             const done = (await doneBy(key)).filter((x) => x.createdbypenggunaid === OWN_AGENT && String(x.transactiondate).startsWith(today) &&
               bzProducts(x).sort().join(",") === [...plan.products].sort().join(",") && !before.has(String(x.id)) && String(x.id) !== rk);
-            if (done.length === 1) bizId = String(done[0].id);
+            if (done.length === 1) { bizId = String(done[0].id); stored = done[0]; }
           }
         }
         if (!bizId) {
@@ -424,9 +444,13 @@ serve(async (req) => {
           continue; // LOCK stays: never retried automatically
         }
         ourNew.add(bizId);
+        // Susu Ajwa 29/12: read back what Bizapp stored and keep it with the key-in; a difference goes to the owner
+        // with this run's key-in message. Nothing is changed in Bizapp.
+        const rb = stored ? readBack(stored, { name, hpno: hp, address, products: plan.products, note, price, jenis: cod ? "CODK" : "POS" }) : null;
+        const rbWhy = rb && !rb.ok ? rb.diff.map(rbText).join(", ") : "";
         const mk = poKeyed.find((k) => k.thisRun && k.sale === r.id_sale);
         if (mk) mk.bizId = bizId;
-        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}), ...(okDupe ? { dupe_ok: true } : {}),
+        const snapshot = { bundle_id: r.bundle_id, bundle_name: bundle, products: plan.products, note, price, jenis: cod ? "CODK" : "POS", keyed_at: new Date().toISOString(), run, ...(rk ? { rekey_of: rk } : {}), ...(okDupe ? { dupe_ok: true } : {}), ...(rb ? { readback: rb } : {}),
           ...(rk && r.bizapp_keyin?.cancel ? { old_cancel: r.bizapp_keyin.cancel } : {}),
           // A Return sent again: nothing to watch on the old order (rekey_done), the return kept for the record.
           ...(rkReturn ? { rekey_why: "return", return_trk: r.bizapp_keyin.return_trk, return_date: r.bizapp_keyin.return_date, rekey_done: "RETURN" } : {}) };
@@ -439,7 +463,8 @@ serve(async (req) => {
           stopLive = `DB gagal selepas key-in ${r.id_sale}`;
           continue;
         }
-        out.keyed.push({ ...line, bizId });
+        out.keyed.push({ ...line, bizId, ...(rbWhy ? { check: rbWhy } : {}) });
+        if (rbWhy) out.flags.push({ ...b, bizId, why: `Bizapp #${bizId} menyimpan lain daripada order: ${rbWhy} — semak di Bizapp` });
         notaFlag(); infoFlags();
       } catch (e) {
         out.errors.push(`${r.id_sale}: ${err(e)}`);
@@ -460,6 +485,28 @@ serve(async (req) => {
 
   } catch (e) {
     out.errors.push(err(e));
+    fatal = { stage, why: err(e) };
+  }
+
+  // Owner 29/12: a run that could not work is WhatsApped at once, with the orders waiting and how many runs in
+  // a row have failed. Not for a test run or the Reprocess button (its caller shows the error).
+  let fatalSent: boolean | null = null;
+  if (fatal && !dry && !only) {
+    try {
+      let waiting: number | null = null;
+      if (bundleIds.length) {
+        const { count, error } = await admin.from("customer_purchases").select("id", { count: "exact", head: true })
+          .eq("owner_user_id", OWNER).in("bundle_id", bundleIds).eq("delivery_status", "Pending").is("pospada_date", null).is("bizapp_order_id", null)
+          .or('tracking_number.is.null,tracking_number.eq.""');
+        if (!error) waiting = count || 0;
+      }
+      const { data: prevRuns } = await admin.from("ops_automation_log").select("summary").eq("job", "ajwa-keyin").eq("dry", false)
+        .order("created_at", { ascending: false }).limit(20);
+      let streak = 1;
+      for (const pr of prevRuns || []) { if (pr.summary?.fatal) streak++; else break; }
+      const tf = mytNow();
+      fatalSent = await sendWa(admin, conf.notify_phone, runFailAlert({ at: `${tf.slice(8, 10)}/${tf.slice(5, 7)} ${tf.slice(11, 16)}`, stage: fatal.stage, why: fatal.why, waiting, streak }));
+    } catch (e) { fatalSent = false; out.errors.push(`amaran owner: ${err(e)}`); }
   }
 
   // Owner's WhatsApp per run (2026-12-06): ONLY the orders keyed into Bizapp. The decision/error alert is
@@ -471,7 +518,7 @@ serve(async (req) => {
   const keyedMsg = dry ? null : keyedMessage(out.keyed, names);
   const alert = ajwaAlert({ at: `${t.slice(8, 10)}/${t.slice(5, 7)} ${t.slice(11, 16)}`, dry, changed: out.changed, locked: news.locked, held: news.held, flags: news.flags, errors: out.errors }, names);
   report = [keyedMsg, alert].filter(Boolean).join("\n\n");
-  const summary = { ...out, ms: Date.now() - startedAt };
+  const summary = { ...out, ms: Date.now() - startedAt, ...(fatal ? { fatal, fatal_sent: fatalSent } : {}) };
   // Send first, then log WITH the result (audit 09/12: the log must show whether the owner got it).
   const sent = keyedMsg ? await sendWa(admin, conf.notify_phone, keyedMsg) : false;
   await admin.from("ops_automation_log").insert({ job: only ? "ajwa-keyin-reprocess" : "ajwa-keyin", dry, summary: { ...summary, report, sent, ...(keyedMsg && !sent ? { wa_failed: true } : {}), news: { held: news.held.length, flags: news.flags.length, locked: news.locked.length } } });
@@ -687,6 +734,35 @@ async function runDaily(admin: any, bname: Map<string, string>, bundleIds: strin
   const ids = [...d.holds, ...d.locked, ...d.changed, ...d.call, ...d.keyed, ...d.tracking, ...d.success, ...d.returns, ...d.transit, ...d.hq, ...d.jntStale, ...(d.returnDelivered || []), ...(d.bzChanged || []), ...(d.k?.call || [])].map((x: any) => x.staff);
   d.names = Object.fromEntries(await staffNames(admin, ids));
   return { report: buildDaily(d), shipped: shipped.map((r: any) => r.id_sale), d };
+}
+
+// ?probe=1: what Bizapp's own list calls answer right now — time, row counts and field NAMES only, never a value.
+// For the day Bizapp changes its web again (23/12/2026) and for sizing the bulk check. Read-only list calls only.
+const PROBE_OK = /^TRACK_(LIST_(DONE|PENDING)TRACKINGNO[A-Z0-9_]*|GET_ORDER_DETAILS)$/;
+async function probe(body: any, TOKEN: string, TOKEN2: string, startedAt: number) {
+  const calls: any[] = [];
+  for (const c of (Array.isArray(body?.calls) ? body.calls : []).slice(0, 16)) {
+    const api = String(c?.api || "");
+    if (!PROBE_OK.test(api) || /SAVE|UPDATE|CLEAR/.test(api)) { calls.push({ api, error: "api tidak dibenarkan" }); continue; }
+    if (Date.now() - startedAt > 105_000) { calls.push({ api, error: "had masa" }); continue; }
+    const extra = Object.fromEntries(Object.entries(c?.body && typeof c.body === "object" ? c.body : {}).map(([k, v]) => [String(k), String(v)]));
+    const t0 = Date.now();
+    try {
+      const v = await bz(api, { DOMAIN: "", pid: PID, TOKEN, TOKEN2, ...extra }, Math.min(Number(c?.timeout) || 30_000, 45_000));
+      const rows: any[] = Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : [];
+      const trk = (x: any) => String(x.trackingno || "").trim();
+      const own = rows.filter((x) => x.createdbypenggunaid === OWN_AGENT);
+      const days = rows.map((x) => bzTime(String(x.transactiondate || ""))).filter((n): n is number => n !== null);
+      const day = (n: number) => new Date(n + 8 * 3600_000).toISOString().slice(0, 10);
+      calls.push({ api, sent: Object.keys(extra), ms: Date.now() - t0, kind: Array.isArray(v) ? "senarai" : typeof v, rows: rows.length,
+        fields: Object.keys(rows[0] || (v && typeof v === "object" && !Array.isArray(v) ? v : {})).slice(0, 90),
+        status: rows[0]?.STATUS ?? null, own: own.length, agents: new Set(rows.map((x) => x.createdbypenggunaid)).size,
+        jnt: rows.filter((x) => /^63\d{10}$/.test(trk(x))).length, ownJnt: own.filter((x) => /^63\d{10}$/.test(trk(x))).length,
+        cbs: rows.filter((x) => /^cbs$/i.test(trk(x))).length, ownCbs: own.filter((x) => /^cbs$/i.test(trk(x))).length,
+        noTrk: rows.filter((x) => !trk(x)).length, from: days.length ? day(Math.min(...days)) : null, to: days.length ? day(Math.max(...days)) : null });
+    } catch (e) { calls.push({ api, sent: Object.keys(extra), ms: Date.now() - t0, error: err(e) }); }
+  }
+  return { probe: true, ms: Date.now() - startedAt, calls };
 }
 
 // PeningBot gateway (HTTP is always 200; success is body.status). PeningOrder's active admin_device.

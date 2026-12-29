@@ -757,3 +757,43 @@ test('dupeReleased: only an explicit owner release counts', () => {
   assert.equal(dupeReleased(null), false);
   assert.equal(dupeReleased(undefined), false);
 });
+
+// ---- Read-back after a save (Susu Ajwa 29/12): what Bizapp stored, against what the order says ----------
+import { readBack } from './logic.ts';
+const RB_WANT = { name: 'SITI CONTOH', hpno: '60123456789', address: 'NO 1, JALAN CONTOH 2, 43000 KAJANG, SELANGOR', products: [F, K2C], note: '2susu 6coco', price: 200, jenis: 'POS' };
+const rbRow = (x: Record<string, unknown> = {}) => ({ id: '900001', customername: 'Siti Contoh', hpno: '60123456789', address: 'No 1, Jalan Contoh 2,  43000 Kajang, Selangor',
+  productid: K2C, productid2: F, noteonawb: '2SUSU 6COCO', actualsellingprice: '200.00', jenispenghantaran: 'POS', ...x });
+
+test('readBack: the same order in Bizapp is ok (case, spacing, punctuation and product order do not count)', () => {
+  const r = readBack(rbRow(), RB_WANT);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.diff, []);
+  assert.deepEqual(r.unseen, []);
+  assert.deepEqual(r.stored, { products: [F, K2C].sort(), price: 200, jenis: 'POS', note: '2SUSU 6COCO' });
+});
+
+test('readBack: price, payment type, products and AWB note that differ are named with both values', () => {
+  const r = readBack(rbRow({ actualsellingprice: '100.00', jenispenghantaran: 'CODK', productid2: '0', noteonawb: '' }), RB_WANT);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.diff.map((d) => d.field), ['produk', 'nota', 'harga', 'jenis']);
+  assert.deepEqual(r.diff.find((d) => d.field === 'harga'), { field: 'harga', want: '200', got: '100' });
+  assert.deepEqual(r.diff.find((d) => d.field === 'jenis'), { field: 'jenis', want: 'POS', got: 'CODK' });
+});
+
+test('readBack: a different name, phone or address is named without the customer data', () => {
+  const r = readBack(rbRow({ customername: 'LAIN ORANG', hpno: '60199999999', address: 'NO 1, JALAN CONTOH 2' }), RB_WANT);
+  assert.deepEqual(r.diff, [{ field: 'nama' }, { field: 'telefon' }, { field: 'alamat' }]);
+});
+
+test('readBack: a field Bizapp did not send is unseen, never a difference', () => {
+  const { address: _a, noteonawb: _n, actualsellingprice: _p, ...rest } = rbRow();
+  const r = readBack(rest, RB_WANT);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.diff, []);
+  assert.deepEqual(r.unseen, ['alamat', 'nota', 'harga']);
+  assert.equal(r.stored.price, null);
+});
+
+test('readBack: no AWB note wanted and none stored is ok', () => {
+  assert.equal(readBack(rbRow({ noteonawb: '' }), { ...RB_WANT, note: '' }).ok, true);
+});

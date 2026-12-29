@@ -337,6 +337,36 @@ export function pendHit(pend: BzOrder[], key: string, name: string, skip: Set<st
   return pend.find((x) => !skip.has(String(x.id)) && (String(x.hpno || '').replace(/[^0-9]/g, '').endsWith(key) || bzName(x.customername) === name));
 }
 
+// ---- Read-back after a save (Susu Ajwa 29/12) -----------------------------------------------------
+// What Bizapp stored for the order just keyed, against what was sent. Kept with the key-in (bizapp_keyin.readback)
+// so it can be checked later without a Bizapp login. Only letters and digits are compared (Bizapp may change case,
+// spacing or punctuation). A name, phone or address that differs is named without its value (no customer data in
+// the log); a field Bizapp did not send is "unseen", never a difference.
+export type RbDiff = { field: 'nama' | 'telefon' | 'alamat' | 'produk' | 'nota' | 'harga' | 'jenis'; want?: string; got?: string };
+export type ReadBack = { ok: boolean; diff: RbDiff[]; unseen: string[]; stored: { products: string[]; price: number | null; jenis: string; note: string } };
+export function readBack(row: Record<string, unknown>, want: { name: string; hpno: string; address: string; products: string[]; note: string; price: number; jenis: string }): ReadBack {
+  const an = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const seen = (k: string) => row[k] !== undefined;
+  const diff: RbDiff[] = [], unseen: string[] = [];
+  const cmp = (field: RbDiff['field'], ok: boolean, same: boolean, vals?: { want: string; got: string }) => {
+    if (!ok) unseen.push(field); else if (!same) diff.push({ field, ...(vals || {}) });
+  };
+  const products = bzProducts(row as { productid?: string; productid2?: string }).sort();
+  const wantP = [...want.products].sort();
+  const priceSeen = seen('actualsellingprice') && row.actualsellingprice !== null && String(row.actualsellingprice).trim() !== '';
+  const price = priceSeen ? Number(row.actualsellingprice) : null;
+  const jenis = String(row.jenispenghantaran ?? '').trim();
+  const note = String(row.noteonawb ?? '').trim();
+  cmp('nama', seen('customername'), an(bzName(String(row.customername ?? ''))) === an(want.name));
+  cmp('telefon', seen('hpno'), String(row.hpno ?? '').replace(/\D/g, '') === String(want.hpno).replace(/\D/g, ''));
+  cmp('alamat', seen('address'), an(row.address) === an(want.address));
+  cmp('produk', seen('productid'), products.join(',') === wantP.join(','), { want: wantP.join(','), got: products.join(',') });
+  cmp('nota', seen('noteonawb'), an(note) === an(want.note), { want: want.note, got: note });
+  cmp('harga', priceSeen, price === Number(want.price), { want: String(Number(want.price)), got: String(price) });
+  cmp('jenis', seen('jenispenghantaran'), jenis === want.jenis, { want: want.jenis, got: jenis });
+  return { ok: diff.length === 0, diff, unseen, stored: { products, price, jenis, note } };
+}
+
 // The OLD order of a Reprocess already has a real tracking (HQ shipped it): a new key-in would be a 2nd parcel.
 export function oldShipped(list: BzOrder[], oldId: string): string {
   const o = oldId ? list.find((x) => String(x.id) === oldId) : undefined;

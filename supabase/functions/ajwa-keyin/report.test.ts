@@ -346,3 +346,23 @@ test('actionItems: only errors still open in the latest run count', () => {
   assert.deepEqual(actionItems({ ...d, openErrors: [{ job: 'KAUSSAR', at: '10/12 18:40', msg: 'Signal timed out.' }] }), [{ sale: 'Ralat automation', why: '1 jenis' }]);
   assert.deepEqual(actionItems(d), [{ sale: 'Ralat automation', why: '1 jenis' }]); // no openErrors = old behaviour
 });
+
+// ---- Owner 29/12: a run that could not work is WhatsApped at once (26-29/12 went unseen for three days) ----
+import { runFailAlert } from './report.ts';
+test('runFailAlert: login refused -> says so, with the orders waiting and the streak', () => {
+  const t = runFailAlert({ at: '29/12 18:00', stage: 'login', why: 'TRACK_LOGIN HTTP 403', waiting: 12, streak: 3 });
+  assert.match(t, /^🚨 \*Robot AJWA gagal\* 29\/12 18:00/);
+  assert.match(t, /Tak boleh login Bizapp: TRACK_LOGIN HTTP 403/);
+  assert.match(t, /12 order menunggu key-in/);
+  assert.match(t, /3 run berturut-turut/);
+});
+test('runFailAlert: first failure has no streak line; another stage is named', () => {
+  const t = runFailAlert({ at: '29/12 18:00', stage: 'senarai pending Bizapp', why: 'PENDING: respons bukan senarai', waiting: 0, streak: 1 });
+  assert.doesNotMatch(t, /berturut-turut/);
+  assert.match(t, /Run terhenti \(senarai pending Bizapp\): PENDING: respons bukan senarai/);
+  assert.match(t, /Tiada order menunggu key-in/);
+});
+test('keyedMessage: an order Bizapp stored differently is marked for a check', () => {
+  const m = keyedMessage([{ sale: 'ON-1', nama: 'A', staff: 'S1', combo: 'COMBO A', price: 100, jenis: 'CODK', bizId: '9', check: 'harga RM90 (order RM100)' }], {});
+  assert.match(m!, /#9 — ⚠️ semak Bizapp: harga RM90 \(order RM100\)/);
+});
