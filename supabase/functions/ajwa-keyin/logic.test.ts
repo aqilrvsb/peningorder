@@ -59,8 +59,16 @@ test('planCombo: 8 boxes', () => {
   assert.deepEqual(planCombo({ susu: 0, coco: 8 }), { products: [F, K2C], note: '8 coco' });
 });
 
+// Susu Ajwa 29/12/2026 (owner: "combo baru", bundle AJWA 2 ORIGINAL 6 COKLAT): the rest of the 8-box table.
+// COMBO F + AT-K2-COCO is physically 3 susu 5 coco, so 3/5 needs no note and the others carry the real mix.
+test('planCombo: 8 boxes with more coco than susu', () => {
+  assert.deepEqual(planCombo({ susu: 3, coco: 5 }), { products: [F, K2C], note: '' });
+  assert.deepEqual(planCombo({ susu: 2, coco: 6 }), { products: [F, K2C], note: '2susu 6coco' });
+  assert.deepEqual(planCombo({ susu: 1, coco: 7 }), { products: [F, K2C], note: '1susu 7coco' });
+});
+
 test('planCombo: mixes outside the table are null', () => {
-  assert.equal(planCombo({ susu: 3, coco: 5 }), null);
+  assert.equal(planCombo({ susu: 2, coco: 5 }), null);
   assert.equal(planCombo({ susu: 2, coco: 0 }), null);
   assert.equal(planCombo({ susu: 5, coco: 0 }), null);
 });

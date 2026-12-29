@@ -51,6 +51,9 @@ const PLAN: Record<string, [string[], boolean]> = {
   '6/0': [[P.D], false], '3/3': [[P.F], false], '5/1': [[P.D], true], '4/2': [[P.F], true], '2/4': [[P.F], true], '0/6': [[P.F], true],
   '8/0': [[P.D, P.K2], false], '7/1': [[P.D, P.K2], true], '6/2': [[P.D, P.K2C], false],
   '5/3': [[P.F, P.K2], true], '4/4': [[P.F, P.K2C], true], '0/8': [[P.F, P.K2C], true],
+  // Susu Ajwa 29/12/2026 (owner: bundle "AJWA 2 ORIGINAL 6 COKLAT" is a new combo): COMBO F + AT-K2-COCO is
+  // physically 3 susu 5 coco, so 3/5 is exact and 2/6, 1/7 carry the real mix in the AWB note.
+  '3/5': [[P.F, P.K2C], false], '2/6': [[P.F, P.K2C], true], '1/7': [[P.F, P.K2C], true],
 };
 
 export function planCombo(mix: Mix): Plan | null {
