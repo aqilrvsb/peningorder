@@ -1,7 +1,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { upgradeQuote } from "../_shared/plan-upgrade.ts";
+import { upgradeQuote, lockedPlan, planAllowed } from "../_shared/plan-upgrade.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -72,6 +72,10 @@ serve(async (req) => {
     // A switched-off plan (Admin → Pricing) can't be bought, even by calling this API directly —
     // except Bring Your Courier (custom, set up by the owner): a client already on it may renew it
     // while it stays hidden from new sign-ups.
+    // Plan lock: a client the owner pinned to one plan can only pay for that plan (see plan-upgrade.ts).
+    const { data: lockRow } = await admin.from("app_settings").select("value").eq("key", "plan_lock").maybeSingle();
+    if (!planAllowed(lockedPlan(lockRow?.value, user.id), plan)) return fail("plan_locked");
+
     const byocRenewal = plan === "byoc" && profile?.plan === "byoc";
     if (cfg.active === false && !byocRenewal) return fail("plan_inactive");
     const fullName = profile?.full_name || user.email?.split("@")[0] || "User";

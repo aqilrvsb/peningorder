@@ -2,7 +2,7 @@
 // switch plan now, keep the current expiry. Normal purchases still add days.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { upgradeQuote, expiryAfterPayment, upgradeMessage } from './plan-upgrade.ts';
+import { upgradeQuote, expiryAfterPayment, upgradeMessage, lockedPlan, planAllowed } from './plan-upgrade.ts';
 
 const DAY = 864e5;
 const now = new Date('2026-12-19T04:00:00Z');
@@ -61,4 +61,26 @@ test('upgrade WhatsApp says the plan changed, keeps the date, and points Custom 
   assert.match(m, /Courier Settings/);
   assert.doesNotMatch(upgradeMessage({ name: '', planLabel: 'Scale', plan: 'scale', expires: '1/1/2027', loginUrl: 'x' }), /Courier Settings/);
   assert.match(upgradeMessage({ name: '', planLabel: 'Scale', plan: 'scale', expires: '1/1/2027', loginUrl: 'x' }), /Salam pelanggan/);
+});
+
+// Plan lock (owner 31/12/2026): a client the owner has pinned to one plan (app_settings
+// plan_lock = { "<owner user id>": "<plan>" }) can only renew that plan. Everyone else is free.
+test('a client pinned to byoc can renew byoc but cannot buy growth', () => {
+  const locks = { 'user-lav': 'byoc' };
+  assert.equal(lockedPlan(locks, 'user-lav'), 'byoc');
+  assert.equal(planAllowed(lockedPlan(locks, 'user-lav'), 'byoc'), true);
+  assert.equal(planAllowed(lockedPlan(locks, 'user-lav'), 'growth'), false);
+});
+
+test('a client who is not pinned can buy any plan', () => {
+  const locks = { 'user-lav': 'byoc' };
+  assert.equal(lockedPlan(locks, 'user-other'), null);
+  assert.equal(planAllowed(lockedPlan(locks, 'user-other'), 'growth'), true);
+  assert.equal(planAllowed(lockedPlan(locks, 'user-other'), 'byoc'), true);
+});
+
+test('a missing or malformed plan_lock setting pins nobody', () => {
+  for (const bad of [null, undefined, 'byoc', 42, [], { 'user-lav': 7 }, { 'user-lav': '' }]) {
+    assert.equal(lockedPlan(bad, 'user-lav'), null);
+  }
 });

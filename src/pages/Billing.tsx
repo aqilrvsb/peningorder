@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { Loader2, CreditCard, Check, Crown, Zap, Rocket, Clock, Truck } from 'lucide-react';
 import { PageHeader, CardsSkeleton, TableSkeleton } from '@/components/common/SoftUI';
+import { visiblePlans } from '@/lib/billingPlans';
 
 interface PlanCfg {
   price: number;
@@ -70,6 +71,7 @@ const UPGRADE_ERRORS: Record<string, string> = {
   upgrade_no_paid_plan: 'Naik taraf hanya untuk plan berbayar yang masih aktif.',
   upgrade_same_plan: 'Ini plan semasa anda.',
   upgrade_not_higher: 'Plan ini tidak lebih mahal dari plan semasa.',
+  plan_locked: 'Akaun anda hanya boleh renew plan semasa. Hubungi kami jika mahu tukar plan.',
 };
 const COMMON_FEATURES = [
   'Print waybill pukal',
@@ -85,6 +87,8 @@ const Billing: React.FC = () => {
   const [plans, setPlans] = useState<Record<string, PlanCfg>>({});
   const [profilePlan, setProfilePlan] = useState<string>('trial');
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  // The one plan this client may renew, when the owner pinned them to it (app_settings plan_lock).
+  const [lockedPlan, setLockedPlan] = useState<string | null>(null);
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [subscribing, setSubscribing] = useState<string | null>(null);
@@ -114,13 +118,19 @@ const Billing: React.FC = () => {
     setIsLoading(true);
     try {
       const [settingsRes, profileRes, paymentsRes] = await Promise.all([
-        supabase.from('app_settings').select('key, value').in('key', ['plan_starter', 'plan_growth', 'plan_scale', 'plan_byoc']),
+        supabase.from('app_settings').select('key, value').in('key', ['plan_starter', 'plan_growth', 'plan_scale', 'plan_byoc', 'plan_lock']),
         supabase.from('profiles').select('plan, plan_expires_at').maybeSingle(),
         supabase.from('payments').select('id, plan, amount, status, paid_at, created_at').order('created_at', { ascending: false }).limit(20),
       ]);
 
       const map: Record<string, PlanCfg> = {};
       (settingsRes.data || []).forEach((r: any) => {
+        // plan_lock is not a package: it names the one plan a pinned client may renew.
+        if (r.key === 'plan_lock') {
+          const v = r.value && typeof r.value === 'object' ? (r.value as Record<string, unknown>)[user!.id] : null;
+          setLockedPlan(typeof v === 'string' && v.trim() ? v.trim() : null);
+          return;
+        }
         map[r.key.replace('plan_', '')] = r.value as PlanCfg;
       });
       setPlans(map);
@@ -206,7 +216,7 @@ const Billing: React.FC = () => {
           (how parcels are sent) sits in a highlighted box near the top. */}
       {(() => {
         // Plans on sale, plus the client's own plan even if it was switched off later (so they can renew it).
-        const visible = PLAN_ORDER.filter((key) => plans[key] && ((plans[key] as any).active !== false || profilePlan === key));
+        const visible = visiblePlans(PLAN_ORDER, plans as any, profilePlan, lockedPlan);
         const grid = visible.length >= 3 ? 'md:grid-cols-3' : visible.length === 2 ? 'mx-auto max-w-4xl md:grid-cols-2' : 'mx-auto max-w-md';
         return (
           <div className={`grid grid-cols-1 gap-5 mb-10 ${grid}`}>
