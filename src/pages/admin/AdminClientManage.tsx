@@ -22,7 +22,8 @@ import {
 } from 'lucide-react';
 import { PageHeader, StatCard, TableSkeleton, EmptyState, MissingHint } from '@/components/common/SoftUI';
 
-const PLAN_OPTIONS = ['trial', 'starter', 'growth', 'scale', 'byoc'];
+// No 'trial': an account is only ever put on a real plan (owner 31/12/2026).
+const PLAN_OPTIONS = ['starter', 'growth', 'scale', 'byoc'];
 
 interface ClientRow {
   id: string;
@@ -50,12 +51,12 @@ const AdminClientManage: React.FC = () => {
 
   // create dialog
   const [createOpen, setCreateOpen] = useState(false);
-  const [cForm, setCForm] = useState({ email: '', password: '', full_name: '', business_name: '', plan: 'trial', days: '14' });
+  const [cForm, setCForm] = useState({ email: '', password: '', full_name: '', business_name: '', plan: 'growth', days: '30' });
   const [creating, setCreating] = useState(false);
 
   // plan/expiry dialog
   const [editing, setEditing] = useState<ClientRow | null>(null);
-  const [editPlan, setEditPlan] = useState('trial');
+  const [editPlan, setEditPlan] = useState('growth');
   const [extendDays, setExtendDays] = useState('30');
   const [savingPlan, setSavingPlan] = useState(false);
 
@@ -109,11 +110,11 @@ const AdminClientManage: React.FC = () => {
         full_name: cForm.full_name.trim(),
         business_name: cForm.business_name.trim(),
         plan: cForm.plan,
-        days: parseInt(cForm.days, 10) || 14,
+        days: parseInt(cForm.days, 10) || 30,
       });
       toast({ title: 'Client created', description: cForm.email });
       setCreateOpen(false);
-      setCForm({ email: '', password: '', full_name: '', business_name: '', plan: 'trial', days: '14' });
+      setCForm({ email: '', password: '', full_name: '', business_name: '', plan: 'growth', days: '30' });
       load();
     } catch (e: any) {
       toast({ title: 'Create failed', description: e.message, variant: 'destructive' });
@@ -122,7 +123,7 @@ const AdminClientManage: React.FC = () => {
 
   const openEdit = (c: ClientRow) => {
     setEditing(c);
-    setEditPlan(PLAN_OPTIONS.includes(c.plan || '') ? (c.plan as string) : 'trial');
+    setEditPlan(PLAN_OPTIONS.includes(c.plan || '') ? (c.plan as string) : 'growth');
     setExtendDays('30');
   };
 

@@ -9,9 +9,10 @@
  * Flow:
  *   1. Validate { full_name, business_name, email, phone, plan } (password is
  *      auto-generated server-side — never collected from the visitor).
- *   2. Create the auth user with email_confirm=true, then mark the profile
- *      expired-until-paid (no free ride) and stash the temp password on the
- *      pending payment row.
+ *   2. Create the auth user with email_confirm=true. It starts as plan 'unpaid',
+ *      already expired (no trial, no free days: handle_new_user), and the temp
+ *      password is stashed on the pending payment row. Only this function, the
+ *      admin and a client's Team page may create accounts (signup_allow).
  *   3. No admin alert yet for a paid plan — admins are WhatsApp'd only when the payment
  *      succeeds (billing-webhook). A free (RM0) plan still alerts admins to approve it.
  *   4. Create a CHIP purchase; on payment the billing-webhook activates the
@@ -21,6 +22,7 @@
  */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { allowSignup, revokeSignup } from "../_shared/signup-allow.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -168,6 +170,7 @@ serve(async (req) => {
 
     // Provision the account. email_confirm=true so the customer can log in
     // straight away regardless of the project's confirm-email setting.
+    await allowSignup(admin, intent.email);
     const { data: created, error: createErr } = await admin.auth.admin.createUser({
       email: intent.email,
       password: intent.password,
@@ -180,6 +183,7 @@ serve(async (req) => {
       },
     });
     if (createErr || !created?.user) {
+      await revokeSignup(admin, intent.email);
       const msg = createErr?.message || "create_user_failed";
       if (/already|exist|registered/i.test(msg)) {
         return json(409, { error: "email_exists", message: "Akaun dengan email ni dah wujud. Sila log masuk." });
@@ -189,9 +193,10 @@ serve(async (req) => {
     }
     const userId = created.user.id;
 
-    // No free ride: mark the fresh account expired until payment clears. The
+    // No free ride: the fresh account is 'unpaid' and expired until payment clears (the trigger
+    // already creates it that way; repeated here so it never depends on the trigger alone). The
     // freeze-gate keeps them on Billing only until the plan is activated.
-    await admin.from("profiles").update({ plan_expires_at: new Date().toISOString() }).eq("id", userId);
+    await admin.from("profiles").update({ plan: "unpaid", plan_expires_at: new Date().toISOString() }).eq("id", userId);
 
     const cfg = planRow.value as { price: number; days: number; label: string };
 

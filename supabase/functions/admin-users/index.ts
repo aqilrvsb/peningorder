@@ -18,6 +18,7 @@
  */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { allowSignup, revokeSignup, planGivesAccess } from "../_shared/signup-allow.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -107,16 +108,20 @@ serve(async (req) => {
       const password = String(body.password || "");
       const full_name = String(body.full_name || "").trim();
       const business_name = String(body.business_name || "").trim();
-      const plan = String(body.plan || "trial").toLowerCase();
-      const days = Number(body.days) || 14;
+      const plan = String(body.plan || "growth").toLowerCase();
+      const days = Number(body.days) || 30;
+      // No trial (owner 31/12/2026): an account is only created on a real plan.
+      if (!planGivesAccess(plan)) return json(400, { error: "trial_not_allowed" });
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: "invalid_email" });
       if (password.length < 6) return json(400, { error: "password_min_6" });
 
+      await allowSignup(admin, email);
       const { data: created, error: cErr } = await admin.auth.admin.createUser({
         email, password, email_confirm: true,
         user_metadata: { username: email.split("@")[0], full_name, business_name, whatsapp: String(body.phone || "") },
       });
       if (cErr || !created?.user) {
+        await revokeSignup(admin, email);
         const msg = cErr?.message || "create_failed";
         return json(/already|exist|registered/i.test(msg) ? 409 : 500, { error: "create_failed", detail: msg });
       }

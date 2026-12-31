@@ -7,11 +7,10 @@ import { usePlans } from './usePlans';
 
 // Public checkout. Collects the visitor's details + chosen plan, then calls the
 // sales-checkout edge function which:
-//   1. creates a confirmed account (14-day trial via handle_new_user),
+//   1. creates a confirmed account ('unpaid', no free days: there is no trial),
 //   2. opens a CHIP payment intent for the plan.
-// We then sign the user in client-side (so they're always logged in, even if
-// they abandon payment) and forward to CHIP. On CHIP success they land back on
-// /dashboard/billing with their plan upgraded by the billing-webhook.
+// We then forward to CHIP. On payment the billing-webhook activates the plan and
+// WhatsApps the login; until then the account cannot use the app.
 type PlanKey = 'starter' | 'growth' | 'scale' | 'byoc';
 type PlanCfg = { price: number; original_price?: number; days: number; label: string; max_orders_per_month: number; active?: boolean };
 const VALID: PlanKey[] = ['starter', 'growth', 'scale', 'byoc'];

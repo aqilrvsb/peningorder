@@ -18,6 +18,7 @@ import SalesLanding from "./sales/SalesLanding";
 import CheckoutPage from "./sales/CheckoutPage";
 import PrivacyPolicy from "./sales/PrivacyPolicy";
 import { TIKTOK_MODULE_FROZEN } from "@/hooks/useTiktokEnabled";
+import { isFrozen } from "@/lib/planGate";
 
 // Everything behind /dashboard (and the standalone invoice view) is lazy-loaded
 // so a first-time visitor to "/" never downloads the whole app. The dashboard
@@ -133,9 +134,8 @@ const RoleGate = ({ need, allowExpired, marketerOk, logisticOk, hrOk, children }
   // resubscribe) and Profile. Staff (marketer/logistic) follow the client's
   // tenant and are never expiry-frozen or courier-gated here.
   if (need === "client" && !isAdmin && !isMarketer && !isLogistic && !isHr && !allowExpired) {
-    const exp = profile?.planExpiresAt ? new Date(profile.planExpiresAt) : null;
-    const frozen = profile?.isActive === false || (exp !== null && exp.getTime() < Date.now());
-    if (frozen) return <Navigate to="/dashboard/billing" replace />;
+    // Never-paid accounts (plan 'trial' / 'unpaid') are frozen too: there is no trial (owner 31/12/2026).
+    if (profile && isFrozen(profile)) return <Navigate to="/dashboard/billing" replace />;
 
     // Not expired but courier (ParcelDaily, or own couriers on BYOC) not set up yet → force Courier Settings first.
     // (Profile has no gate and Billing uses allowExpired, so both stay reachable.)

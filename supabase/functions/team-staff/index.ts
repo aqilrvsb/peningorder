@@ -16,6 +16,7 @@
  */
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { allowSignup, revokeSignup } from "../_shared/signup-allow.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -143,6 +144,7 @@ serve(async (req) => {
       // handle_new_user sees staff_of + staff_idstaff + staff_role and provisions
       // the profile as a staff of this client (idstaff set at INSERT — a BEFORE
       // UPDATE trigger locks idstaff, so it cannot be changed afterwards).
+      await allowSignup(admin, email);
       const { data: created, error: cErr } = await admin.auth.admin.createUser({
         email,
         password: finalPassword,
@@ -150,6 +152,7 @@ serve(async (req) => {
         user_metadata: { username: newIdstaff, full_name: name, whatsapp, staff_of: clientId, staff_idstaff: newIdstaff, staff_role: staffRole },
       });
       if (cErr || !created?.user) {
+        await revokeSignup(admin, email);
         return json(500, { error: "create_failed", detail: cErr?.message });
       }
 

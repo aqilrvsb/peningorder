@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { isFrozen } from '@/lib/planGate';
 
 export const PENDING_TRACKING_PATH = '/dashboard/logistics/pending-tracking';
 export const NEW_PROBLEM_QUERY_KEY = 'new-problem-count';
@@ -22,8 +23,7 @@ export function useNewProblemCount(): number {
   // not superadmin / HR, not logistic staff whose tab the client hid, not a frozen (expired/inactive) client.
   const tabHidden = role === 'logistic' && (profile?.hiddenTabs || []).includes('pending-tracking');
   const isOwner = role !== 'marketer' && role !== 'logistic' && role !== 'hr' && role !== 'superadmin';
-  const planExp = profile?.planExpiresAt ? new Date(profile.planExpiresAt).getTime() : null;
-  const frozen = isOwner && (profile?.isActive === false || (planExp !== null && planExp < Date.now()));
+  const frozen = isOwner && !!profile && isFrozen(profile);
   const { data } = useQuery({
     queryKey: [NEW_PROBLEM_QUERY_KEY, profile?.id],
     enabled: !!profile?.id && role !== 'superadmin' && role !== 'hr' && !tabHidden && !frozen,

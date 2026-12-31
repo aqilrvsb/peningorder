@@ -19,7 +19,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 
-const PLAN_OPTIONS = ['trial', 'starter', 'growth', 'scale', 'byoc'];
+// No 'trial': an account is only ever put on a real plan (owner 31/12/2026).
+const PLAN_OPTIONS = ['starter', 'growth', 'scale', 'byoc'];
 
 const AdminClients: React.FC = () => {
   const { profile } = useAuth();
@@ -67,13 +68,13 @@ const AdminClients: React.FC = () => {
 
   // ---- edit dialog ----
   const [editing, setEditing] = useState<any>(null);
-  const [editPlan, setEditPlan] = useState('trial');
+  const [editPlan, setEditPlan] = useState('growth');
   const [extendDays, setExtendDays] = useState('30');
   const [saving, setSaving] = useState(false);
 
   const openEdit = (p: any) => {
     setEditing(p);
-    setEditPlan(PLAN_OPTIONS.includes(p.plan) ? p.plan : 'trial');
+    setEditPlan(PLAN_OPTIONS.includes(p.plan) ? p.plan : 'growth');
     setExtendDays('30');
   };
 
