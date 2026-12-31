@@ -266,9 +266,12 @@ const CourierSettings: React.FC = () => {
     } catch { /* clipboard blocked — user can select manually */ }
   };
 
+  // Keyed on the user's id, not the user object: AuthContext builds a new object on every auth
+  // event (tab refocus, token refresh), and reloading then wiped whatever was typed but not yet
+  // saved, e.g. a PeningBot Instance pasted after copying it from another tab.
   useEffect(() => {
     if (user) loadConfig();
-  }, [user]);
+  }, [user?.id]);
 
   const loadConfig = async () => {
     setIsLoading(true);
